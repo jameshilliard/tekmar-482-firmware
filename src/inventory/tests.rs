@@ -1644,6 +1644,40 @@ fn master_and_member_target_selection_matches_stock_report_bodies() {
 }
 
 #[test]
+fn air_group_gates_belong_to_the_last_reporting_master() {
+    fn master(inv: &mut Inventory, node: u8, group: u8, now: u32) {
+        let mut data = [0; 13];
+        data[0] = group | 0x20;
+        observe(inv, 0, 0, node, 0x377, &data, now);
+    }
+    fn target(inv: &mut Inventory, node: u8, group: u8, now: u32) -> u8 {
+        while inv.next_report(now).is_some() {}
+        observe(inv, 2, 0, node, 0x36f, &[group, 3, 45, 0, 6, 0, 0, 0], now);
+        reported_air_targets(inv, now)[0].unwrap()[1]
+    }
+    let mut inv = Inventory::new();
+    inv.set_reporting(true, 0);
+    observe(&mut inv, 0, 0, 1, 0x2e7, &[0, 0, 7, 1, 2, 3], 0);
+    master(&mut inv, 1, 1, 0);
+    master(&mut inv, 2, 2, 0);
+    assert_eq!(target(&mut inv, 1, 1, 0), 255);
+    observe(&mut inv, 0, 0, 1, 0x2e7, &[0, 0, 7, 4, 5, 6], 1);
+    assert_eq!(target(&mut inv, 2, 1, 1), 45);
+    assert_eq!(target(&mut inv, 3, 2, 1), 255);
+    master(&mut inv, 1, 2, 1);
+    observe(&mut inv, 0, 0, 3, 0x3e7, &[0, 2], 1);
+    assert_eq!(target(&mut inv, 4, 2, 1), 255); // Former owner moved.
+    observe(&mut inv, 0, 0, 4, 0x3e7, &[0, 1], 2);
+    assert_eq!(target(&mut inv, 5, 2, 2), 45); // Current owner moved.
+    master(&mut inv, 4, 2, 2);
+    observe(&mut inv, 0, 0, 4, 0x36a, &[3, 0x82], 2);
+    assert_eq!(target(&mut inv, 6, 2, 2), 45);
+    master(&mut inv, 4, 2, 2);
+    inv.tick(153);
+    assert_eq!(target(&mut inv, 7, 2, 153), 45);
+}
+
+#[test]
 fn air_targets_preserve_slot_aliases_sentinels_and_mode_gates() {
     let mut inv = Inventory::new();
     inv.set_reporting(true, 0);

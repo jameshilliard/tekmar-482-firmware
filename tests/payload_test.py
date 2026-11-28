@@ -372,9 +372,9 @@ class PayloadTests(unittest.TestCase):
     def test_air_group_target_uses_master_gate_and_selected_channel_setback(self):
         book = AirGroupTargets()
         def master(g, h, c, ht=40, ct=50):
-            return book.observe(AirStatus.read(Reader(bytes([g, 0, h, ht, 0, 0, c, ct, 0, 0, 0, 0, 0])), master=True))
+            return book.observe(AirStatus.read(Reader(bytes([g, 0, h, ht, 0, 0, c, ct, 0, 0, 0, 0, 0])), master=True), "master")
         def member(g, f, target=42):
-            return book.observe(AirStatus.read(Reader(bytes([g, f, target, 0, 0, 0, 0, 0])), master=False))
+            return book.observe(AirStatus.read(Reader(bytes([g, f, target, 0, 0, 0, 0, 0])), master=False), "member")
         self.assertEqual(master(16, 4, 11), AirTarget(T.COOL, 2, 50))
         self.assertEqual(master(16, 7, 11), AirTarget(T.HEAT, 1, 40))
         self.assertIsNone(master(16, 5, 9))

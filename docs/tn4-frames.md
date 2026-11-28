@@ -667,6 +667,10 @@ schedule fields at bits 4:2 of payload bytes 2 and 6, respectively (zero-based).
 The SW 11 status handler uses the field for the selected channel. Native
 clients do likewise; the [stock tHA cache](normal-mode.md#bus-compatibility)
 uses the heat-side selector for both channels for compatibility with J1196J.
+For groups 0 through 16, the last master report supplies the inhibit code
+even to members on other ports. The bridge associates that code with the
+reporting master: a replacement, move or role change retires its old gate.
+Neither a former master nor an unrelated group can clear its successor's gate.
 
 **Indexed reference differences.** The SW 11 indexed `PlantLoopStatus`
 reader accidentally includes the mode bits in its target and always reads

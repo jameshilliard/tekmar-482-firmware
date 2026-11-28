@@ -296,6 +296,7 @@ impl Inventory {
         }
         if message == message::MASTER_PRESENT {
             if bus.subnet.replace(subnet).is_some_and(|old| old != subnet) {
+                self.air_groups.retain(|s| usize::from(s.port) != port);
                 self.mode_reads.forget_port(port);
                 if bus.job.active() {
                     bus.job.fail();
@@ -307,17 +308,20 @@ impl Inventory {
             return None;
         }
         let node = node_index((header >> tn4::NODE_SHIFT) as u8)?;
+        let source = air::Source {
+            port: port as u8,
+            node: node as u8,
+        };
         if message == message::AIR_GROUP_CONFIG {
             let row = &mut bus.devices[node];
-            if row.present(now)
-                && row.subnet == subnet
-                && row.live.configured(Setting::Mode)
-                && row.mode_evidence.role_changed(data)
-            {
-                // The role is a hint; only a HeatingSetup report confirms the setting.
-                row.invalidate_mode();
-                row.live.forget_air_mode_hint();
-                bus.reads.mode_changed(node);
+            if row.present(now) && row.subnet == subnet {
+                self.air_groups.configuration(source, data);
+                if row.live.configured(Setting::Mode) && row.mode_evidence.role_changed(data) {
+                    // The role is a hint; only a HeatingSetup report confirms the setting.
+                    row.invalidate_mode();
+                    row.live.forget_air_mode_hint();
+                    bus.reads.mode_changed(node);
+                }
             }
             return None;
         }
@@ -339,6 +343,12 @@ impl Inventory {
             };
             self.mode_reads.forget(moved.old);
             self.mode_reads.forget(bus.devices[node].address);
+            let previous_source = air::Source {
+                node: old as u8,
+                ..source
+            };
+            self.air_groups
+                .retain(|s| s != previous_source && s != source);
             if bus.job.active() && [moved.old, bus.devices[node].address].contains(&bus.job.address)
             {
                 bus.job.fail();
@@ -415,6 +425,7 @@ impl Inventory {
             _ => None,
         };
         if !present || identity.is_some_and(|id| row.identity.conflicts(id)) {
+            self.air_groups.retain(|s| s != source);
             self.mode_reads.forget(row.address);
             if bus.job.active() && bus.job.address == address {
                 bus.job.fail();
@@ -478,7 +489,7 @@ impl Inventory {
             changed
         } else if message == message::BLOCK_REPORT {
             row.live.setting_report(data)
-        } else if let Some(air) = self.air_groups.observe(message, data) {
+        } else if let Some(air) = self.air_groups.observe(source, message, data) {
             let (fields, hint_changed) = row.live.air_status(air, self.setbacks);
             air_hint_changed = Some(hint_changed);
             fields
@@ -632,6 +643,8 @@ impl Inventory {
         }
     }
     pub fn tick(&mut self, now: u32) {
+        self.air_groups
+            .retain(|s| self.ports[usize::from(s.port)].devices[usize::from(s.node)].present(now));
         self.mode_reads.expire(now, |address, incarnation| {
             let bus = &mut self.ports[usize::from(address / ADDRESS_PORT_SCALE)];
             if let Some((i, row)) = bus.devices.iter_mut().enumerate().find(|(_, row)| {
@@ -944,6 +957,11 @@ impl Inventory {
             return Answer::Reply(call.error(BridgeError::Busy));
         }
         if call.method == INVENTORY && call.service == service::UPDATE {
+            self.air_groups.retain(|s| {
+                address != 0
+                    && self.ports[usize::from(s.port)].devices[usize::from(s.node)].address
+                        != address
+            });
             if address == 0 {
                 self.mode_reads.forget_all();
             } else {

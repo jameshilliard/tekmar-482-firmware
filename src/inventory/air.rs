@@ -105,12 +105,44 @@ impl AirStatus {
     }
 }
 
-pub(super) struct AirGroups([u8; INDEXED_GROUPS]);
+/// Physical inventory slot. Subnet changes retire all slots on that port.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Source {
+    pub port: u8,
+    pub node: u8,
+}
+
+pub(super) struct AirGroups([Option<(Source, u8)>; INDEXED_GROUPS]);
 
 impl AirGroups {
-    pub const EMPTY: Self = Self([0; INDEXED_GROUPS]);
+    pub const EMPTY: Self = Self([None; INDEXED_GROUPS]);
 
-    pub fn observe(&mut self, message: u32, data: &[u8]) -> Option<AirStatus> {
+    pub fn retain(&mut self, mut valid: impl FnMut(Source) -> bool) {
+        for gate in &mut self.0 {
+            if gate.is_some_and(|(source, _)| !valid(source)) {
+                *gate = None;
+            }
+        }
+    }
+
+    fn role(&mut self, source: Source, group: Option<usize>) {
+        for (i, gate) in self.0.iter_mut().enumerate() {
+            if Some(i) != group && gate.is_some_and(|(owner, _)| owner == source) {
+                *gate = None;
+            }
+        }
+    }
+
+    pub fn configuration(&mut self, source: Source, data: &[u8]) {
+        if let [role, _, ..] = data {
+            self.role(
+                source,
+                (role & GROUP_MASTER != 0).then_some(usize::from(role & GROUP_MASK)),
+            );
+        }
+    }
+
+    pub fn observe(&mut self, source: Source, message: u32, data: &[u8]) -> Option<AirStatus> {
         let (&group, rest) = data.split_first()?;
         let index = usize::from(group & GROUP_MASK);
         let master = message == message::AIR_GROUP_MASTER_STATUS;
@@ -127,14 +159,23 @@ impl AirGroups {
                 )
             }
             (message::AIR_GROUP_MASTER_STATUS, &[_, h, ht, lo, hi, c, ct, _, _, _, _, _, ..]) => {
-                if let Some(mode) = self.0.get_mut(index) {
-                    *mode = (group >> MASTER_INHIBIT_SHIFT) & MASTER_INHIBIT_MASK;
-                }
                 ((h, ht), (c, ct), h, [lo, hi], true)
             }
             _ => return None,
         };
-        let inhibit = self.0.get(index).copied().unwrap_or(0);
+        self.role(source, master.then_some(index));
+        if master && let Some(gate) = self.0.get_mut(index) {
+            *gate = Some((
+                source,
+                (group >> MASTER_INHIBIT_SHIFT) & MASTER_INHIBIT_MASK,
+            ));
+        }
+        let inhibit = self
+            .0
+            .get(index)
+            .copied()
+            .flatten()
+            .map_or(0, |(_, code)| code);
         let calling_heat = heat.0 & CALLING == CALLING;
         let calling_cool = cool.0 & CALLING == CALLING;
         // When only one side is enabled it supplies the target even without demand.
