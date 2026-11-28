@@ -45,7 +45,7 @@ class HelperTest(unittest.TestCase):
         os.write(master, encode(6, bytes([3 if update else 4]) + mid + reply))
 
     def capabilities(self, master):
-        self.exchange(master, 1, bytes([5, 0, 5, 3]))
+        self.exchange(master, 1, bytes([6, 0, 5, 3]))
 
     def test_handoff(self):
         master, proc = self.start_helper("enter-isp")
@@ -152,7 +152,7 @@ class HelperTest(unittest.TestCase):
         ]:
             with self.subTest(action=action):
                 master, proc = self.start_helper(action)
-                self.exchange(master, 1, bytes([5, initial, 5, 3]))
+                self.exchange(master, 1, bytes([6, initial, 5, 3]))
                 self.exchange(master, 2, selection, selection, update=True)
                 _, err = proc.communicate(timeout=3)
                 self.assertEqual(proc.returncode, 0, err)
@@ -179,15 +179,16 @@ class HelperTest(unittest.TestCase):
             self.assertIn(b"capture_gap port_mask=0x12 dropped=3", out)
 
     def test_send_and_echo(self):
-        for action, args, result, success in [
-            ("echo-test", ["--bus", "4"], b"\x02\x01", True),
-            ("send", ["--tx", "4", ECHO_QUERY.hex()], b"\x00", True),
-            ("send", ["--tx", "4", ECHO_QUERY.hex()], b"\x02\x01", False),
+        for action, args, flags, result, success in [
+            ("echo-test", ["--bus", "4"], 4, b"\x02\x01", True),
+            ("echo-test", ["--bus", "4"], 0, b"\x02\x01", False),
+            ("send", ["--tx", "4", ECHO_QUERY.hex()], 5, b"\x00", True),
+            ("send", ["--tx", "4", ECHO_QUERY.hex()], 4, b"\x02\x01", False),
         ]:
             master, proc = self.start_helper(action, *args)
             self.raw(master)
             self.expect(master, encode(1, bytes([0, 4]) + bytes(4) + ECHO_QUERY, literal_header=True))
-            os.write(master, encode(1, bytes([0, 4]) + bytes(4) + ECHO_QUERY + b"\x00", literal_header=True)
+            os.write(master, encode(1, bytes([0, 4]) + bytes(4) + ECHO_QUERY + bytes([flags]), literal_header=True)
                      + encode(1, bytes([2, 4]) + result, literal_header=True))
             self.close_raw(master)
             _, err = proc.communicate(timeout=3)

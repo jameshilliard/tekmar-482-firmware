@@ -1314,13 +1314,15 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
             invalid.add(p)
         elif service == 0:
             body = data[6:-1]
-            assert data[-1] & ~3 == 0
+            assert data[-1] & ~7 == 0
             if phase == "queued-rx":
                 assert p == 2 and body in (BODY, SCENE)
+                assert bool(data[-1] & 4) == (body == SCENE)
                 queued_event(body)
                 return
             if phase == "telemetry":
                 assert (p, body) == TELEMETRY[len(telemetry)]
+                assert not data[-1] & 4
                 telemetry.append((p, body))
                 if len(telemetry) == len(TELEMETRY):
                     phase = "raw-congested"
@@ -1338,6 +1340,7 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
             assert body == (BODY if phase == "capture" else raw_winner if p == 1 else RAW_SENDS[p])
             if phase == "capture":
                 assert p in invalid
+                assert not data[-1] & 4
                 assert data[-1] & 1 == int(p == 2), ("Raw RX ACK bit", data.hex())
                 valid.add(p)
                 if len(valid) == 5:
@@ -1349,6 +1352,9 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
                     send(0)
                     extension(2, bytes(2), True)
                     at_line_rate()
+            elif phase == "sending":
+                # The peer that wins arbitration is not a local echo.
+                assert bool(data[-1] & 4) == (p != 1)
         elif service == 3:
             assert data == bytes([3, 0, 1])
             overlap = True
@@ -1483,7 +1489,7 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
                      line_sends, expected_rx_acks - received_rx_acks, list(wire_log))
     assert actual[:4] == [
         (6, bytes.fromhex(x))
-        for x in ("048f0100000300", "0400000000", "0401f04b54050005bffe01")
+        for x in ("048f0100000300", "0400000000", "0401f04b54060005bffe01")
     ] + [
         (
             6,

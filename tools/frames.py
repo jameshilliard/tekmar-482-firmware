@@ -6,6 +6,7 @@ from pathlib import Path
 from payloads import details
 
 SOF, EOF, ESC = 0xCA, 0x35, 0x2F
+LOCAL_ECHO = 1 << 2
 
 
 def encode(kind, payload, *, literal_header=False):
@@ -75,6 +76,8 @@ def describe(data):
         if len(body) not in (end, end + 1):
             raise ValueError("invalid raw frame length")
         flags = f" flags=0x{body[end]:02x}" if len(body) > end else ""
+        if len(body) > end and body[end] & LOCAL_ECHO:
+            flags += " local_echo"
         body = body[:end]
         header = int.from_bytes(body[:4], "big")
         mid = (header >> 20) & 1023

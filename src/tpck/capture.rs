@@ -4,6 +4,7 @@ pub const NATIVE: u8 = 0;
 pub const INVALID: u8 = 4;
 pub const ACK: u8 = 1;
 pub const EARLY_START: u8 = 1 << 1;
+pub const LOCAL_ECHO: u8 = 1 << 2;
 pub const PREFIX: usize = 2 + size_of::<u32>();
 pub const INVALID_PREFIX: usize = PREFIX + 1 + size_of::<u16>();
 

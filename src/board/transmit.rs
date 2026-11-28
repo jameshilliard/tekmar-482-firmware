@@ -89,6 +89,13 @@ impl Attempt {
         self.sender.started()
     }
 
+    pub(super) fn owns_received_frame(&self) -> bool {
+        self.deadline().is_some()
+            || self
+                .completion
+                .is_some_and(|tx| matches!(tx.outcome, Outcome::Ack | Outcome::NoAck))
+    }
+
     pub(super) fn deadline(&self) -> Option<u32> {
         self.sender.deadline()
     }

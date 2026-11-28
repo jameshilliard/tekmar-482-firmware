@@ -258,25 +258,25 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
                 continue;
             }
             let body = &frame.bytes[..len];
-            if !sending[p].as_ref().is_some_and(Attempt::started) {
+            let local_echo = sending[p]
+                .as_ref()
+                .is_some_and(Attempt::owns_received_frame);
+            if !local_echo {
                 traffic.received(p, body);
             }
             if frame.flags & capture::ACK == 0 {
                 errors.line(p, LineError::RxNoAck, time.millis);
             }
             if raw {
+                let flags = frame.flags | (u8::from(local_echo) * capture::LOCAL_ECHO);
                 out.capture(
                     Kind::Rx(p as u8),
                     raw_extensions,
-                    [body, raw_extensions.then_some(frame.flags).as_slice()],
+                    [body, raw_extensions.then_some(flags).as_slice()],
                     time.millis,
                     errors,
                 );
-            } else if !reboot
-                // RX sees our own frame before TX finishes. Only a peer counts as
-                // link-up, suppresses a line probe or supplies an outdoor sample.
-                && !sending[p].as_ref().is_some_and(Attempt::started)
-            {
+            } else if !reboot && !local_echo {
                 if trace_mask & (1 << p) != 0 {
                     out.trace(
                         capture::NATIVE,
