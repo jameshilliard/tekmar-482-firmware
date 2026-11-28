@@ -157,6 +157,8 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
     raw_mode, raw_ack_mask = False, 0
     base_body = bytes.fromhex("12302025") + bytes.fromhex("ca352f") + bytes(34)
     base_echoes = set()
+    raw_burst = [(1 if i % 2 == 0 else 4, bytes.fromhex("12300001") + bytes([i])) for i in range(12)]
+    raw_retained = []
     base_finish_at = None
     master, init = bytes.fromhex("7f700000"), bytes.fromhex("7df00000")
     line_wires = {protected_bits(body) + "0" * tail: body for body in (master, init) for tail in (3, 11)}
@@ -294,8 +296,9 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
                         extension(5, update=True)
                         at_line_rate()
                     ack_prefixes[p].clear()
-                    if not raw_mode and p in peers:
-                        ack_prefixes[p].update(probe_slots)
+                    if p in peers and (not raw_mode or client_script is not None):
+                        if not raw_mode:
+                            ack_prefixes[p].update(probe_slots)
                         if exchange:
                             ack_prefixes[p].add(protected_bits(exchange[0][0]) + "00")
                 elif off in (0x18, 0x1C) and gpio[0] & tx and value & tx:
@@ -1272,6 +1275,17 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
             return
         assert raw_mode, ("unexpected tN4 record in Normal", data.hex())
         service, p = data[:2]
+        if phase == "raw-congested":
+            if service == 0:
+                raw_retained.append((p, data[6:-1]))
+                assert raw_retained == raw_burst[:len(raw_retained)]
+                return
+            missing = raw_burst[len(raw_retained):]
+            assert missing and service == 5 and data == bytes([5, 0x12]) + struct.pack("<Q", len(missing))
+            phase = "enter-base"
+            extension(2, b"\x01\x00", True)
+            at_line_rate()
+            return
         if phase == "base-raw":
             assert service == 0, ("unexpected 485 base service", data.hex())
             if p == 2 and data[6:] == BODY:
@@ -1309,9 +1323,11 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
                 assert (p, body) == TELEMETRY[len(telemetry)]
                 telemetry.append((p, body))
                 if len(telemetry) == len(TELEMETRY):
-                    phase = "enter-base"
-                    extension(2, b"\x01\x00", True)
-                    at_line_rate()
+                    phase = "raw-congested"
+                    end = clock
+                    for port, frame in raw_burst:
+                        end = inject(frame, port, after=end)
+                    trace_resume = end + 40_000
                 return
             if phase == "raw-read":
                 assert body in (RAW_SENDS[p], *reads[0])
@@ -1406,7 +1422,7 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
         return incoming.popleft()
 
     def write(uc, off, size, value, user):
-        nonlocal dlab, dll, dlm, draining, acr, tx_space
+        nonlocal dlab, dll, dlm, draining, acr, tx_space, raw_mode, raw_ack_mask
         if off == 0x0C:
             dlab = bool(value & 128)
         elif off == 0x20:
@@ -1422,6 +1438,12 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
             draining = 3
             if client_script is not None:
                 client_output.append(value)
+                for kind, data in decoder.feed([value]):
+                    if kind == 6 and data[:5] == bytes.fromhex("0302f04b54"):
+                        raw_mode = decoder.literal_header = bool(data[5])
+                        raw_ack_mask = 0
+                    elif kind == 6 and data[:5] == bytes.fromhex("0309f04b54"):
+                        raw_ack_mask = data[5]
             else:
                 for packet in decoder.feed([value]):
                     reply(*packet)
@@ -1461,7 +1483,7 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
                      line_sends, expected_rx_acks - received_rx_acks, list(wire_log))
     assert actual[:4] == [
         (6, bytes.fromhex(x))
-        for x in ("048f0100000300", "0400000000", "0401f04b54040005bffe01")
+        for x in ("048f0100000300", "0400000000", "0401f04b54050005bffe01")
     ] + [
         (
             6,
@@ -1480,7 +1502,8 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
     assert {raw for raw, s, k, _, n in error_reports if (s,k) == (2,2)} == {False,True}
     assert phase == "enter-update" and (6, bytes.fromhex("0306f04b5405f04b5401")) in actual
     for p in range(5):
-        assert (6, bytes.fromhex("0403f04b54") + bytes([p]) + bytes(16)) in actual
+        dropped = sum(port == p for port, _ in raw_burst[len(raw_retained):])
+        assert (6, bytes.fromhex("0403f04b54") + struct.pack("<BQQ", p, dropped, 0)) in actual
     capture, = (data[5:] for kind, data in actual if kind == 6 and data[:5] == bytes.fromhex("040af04b54"))
     assert all(struct.unpack("<2I5Q5I", capture)[2:7])
     assert stage_counts == [(1, 0, 1, 0)], stage_counts

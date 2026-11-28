@@ -45,7 +45,7 @@ class HelperTest(unittest.TestCase):
         os.write(master, encode(6, bytes([3 if update else 4]) + mid + reply))
 
     def capabilities(self, master):
-        self.exchange(master, 1, bytes([4, 0, 5, 3]))
+        self.exchange(master, 1, bytes([5, 0, 5, 3]))
 
     def test_handoff(self):
         master, proc = self.start_helper("enter-isp")
@@ -152,7 +152,7 @@ class HelperTest(unittest.TestCase):
         ]:
             with self.subTest(action=action):
                 master, proc = self.start_helper(action)
-                self.exchange(master, 1, bytes([4, initial, 5, 3]))
+                self.exchange(master, 1, bytes([5, initial, 5, 3]))
                 self.exchange(master, 2, selection, selection, update=True)
                 _, err = proc.communicate(timeout=3)
                 self.assertEqual(proc.returncode, 0, err)
@@ -165,6 +165,7 @@ class HelperTest(unittest.TestCase):
             self.raw(master, 1 << 3)
             packets = encode(1, bytes.fromhex("0003190000007d712342058201"), literal_header=True)
             packets += encode(1, bytes.fromhex("04021900000002010080"), literal_header=True)
+            packets += encode(1, bytes.fromhex("0512 0300000000000000"), literal_header=True)
             os.write(master, packets)
             self.close_raw(master)
             for p in range(5):
@@ -175,6 +176,7 @@ class HelperTest(unittest.TestCase):
             self.assertIn(b"body=7d7123420582 flags=0x01", out)
             self.assertIn(b"port=2 end_ms=25 invalid=2 bit_count=1 bits=80", out)
             self.assertIn(b"port=4 dropped_valid=4 dropped_invalid=0", out)
+            self.assertIn(b"capture_gap port_mask=0x12 dropped=3", out)
 
     def test_send_and_echo(self):
         for action, args, result, success in [

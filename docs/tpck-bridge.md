@@ -56,8 +56,8 @@ the request body is empty. All integers are little endian.
 | --- | --- | --- |
 | 00000187 FirmwareRevision | Request, zero or two placeholder bytes | u16 numeric revision, 0 for this unnumbered custom image |
 | 0000018F ProtocolVersion | Request, zero or two placeholder bytes | u16 tHA protocol version, currently 3 |
-| 544BF001 BridgeCapabilities | Request | Three u8 values: version (4), mode (0 Normal, 1 Raw), port count (5). Remaining bytes are one little-endian feature bitmap: bit 0 Raw, 1 ROM update, 2 Normal trace, 3 error reporting, 4 Normal identity read, 5 traffic counters, 7 Normal status read, 9 Normal announcements, 10 Normal bitmap block reads and guarded edits, 11 ordered Normal trace loss notices, 12 Normal subnet discovery, 13 trace-ordered native operation results, 14 link timing, 15 Normal stage commands, 16 Normal service frames. Bits 6 and 8 are retired. |
-| 544BF002 SetBridgeMode | Update, mode u8, options u8 | Echo both bytes. `00 00`: Normal. `01 00`: 485 base Raw. `01 01`: Raw with 482 extension records. Busy while a bus operation, inventory walk or local ACK is outstanding. Entering Normal or base Raw clears the ACK mask. |
+| 544BF001 BridgeCapabilities | Request | Three u8 values: version (5), mode (0 Normal, 1 Raw), port count (5). Remaining bytes are one little-endian feature bitmap: bit 0 Raw, 1 ROM update, 2 Normal trace, 3 error reporting, 4 Normal identity read, 5 traffic counters, 7 Normal status read, 9 Normal announcements, 10 Normal bitmap block reads and guarded edits, 11 ordered Normal trace loss notices, 12 Normal subnet discovery, 13 trace-ordered native operation results, 14 link timing, 15 Normal stage commands, 16 Normal service frames. Bits 6 and 8 are retired. |
+| 544BF002 SetBridgeMode | Update, mode u8, options u8 | Echo both bytes. `00 00`: Normal. `01 00`: 485 base Raw. `01 01`: Raw with 482 extension records. Busy while a bus operation, inventory walk or local ACK is outstanding. Every accepted selection clears the ACK mask, including reselecting extended Raw. |
 | 544BF003 PortDrops | Request, port u8 | Port u8, valid records dropped u64, invalid records dropped u64. |
 | 544BF004 FirmwareBuild | Request | Build revision without a terminator: 40 lowercase hexadecimal digits or `unversioned` |
 | 544BF005 EnterFirmwareUpdate | Update | Empty positive reply. Finish transmitting it, drain the last UART stop bit, release peripherals and enter ROM ISP. No erase or application programming is performed by this call. |
@@ -409,6 +409,9 @@ These additional records are gateway-to-host only:
 | 02 | TxResult | Status 0: sent and link-acknowledged, no extra byte. Status 1: rejected before send, one reason byte (1 invalid body or nonzero timestamp, 2 pin unavailable, 4 local ACK active). Status 2: attempted, one reason byte (1 no ACK, 2 arbitration lost, 3 echo mismatch, 4 bad end, 5 missed timing). |
 | 03 | PortError | Reason u8: 1 send in progress on this port, 2 invalid port. This is not the terminal result of an outstanding send. |
 | 04 | RxInvalid | Gateway uptime in ms u32, reason u8 (1 stuffing, 2 CRC, 3 CRC delimiter, 4 bad end), bit count u16, captured destuffed bits starting with SOF, MSB first, zero pad in last byte. Not a device update. |
+| 05 Gap | Affected port mask u8 and total dropped records u64 little endian, as in Normal trace. Emitted only with extensions. |
+
+Raw loss notices follow retained captures and precede later captures, transmit results and the mode-exit acknowledgement. A full UART queue drops incoming observations, never an older retained frame. The port counters distinguish valid from invalid drops. An early-start frame is useful diagnostic evidence, not a device-state or readback confirmation.
 
 There is at most one outstanding send per port. Wait for its terminal
 TxResult before submitting another on the same port. Other ports can

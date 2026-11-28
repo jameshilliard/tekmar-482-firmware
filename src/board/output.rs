@@ -9,7 +9,9 @@ const RX_WATERMARK: usize = 6;
 const COMMAND_WATERMARK: usize = 8;
 // Two simultaneous five-line bursts can arrive before the UART drains a record.
 const TRACE_SLOTS: usize = 2 * PORT_COUNT;
-const RECORD_SLOTS: usize = COMMAND_WATERMARK + PORT_COUNT + TRACE_SLOTS;
+// Each already admitted send can finish with a loss boundary and a result,
+// even when UART dispatch is stopped at the command watermark.
+const RECORD_SLOTS: usize = COMMAND_WATERMARK + 2 * PORT_COUNT + TRACE_SLOTS;
 type SlotMask = u32;
 const _: () = assert!(RECORD_SLOTS <= SlotMask::BITS as usize);
 const INVALID_RECORD_BYTES: usize = tpck::capture::INVALID_PREFIX + MAX_BYTES + size_of::<u16>();
@@ -47,7 +49,8 @@ pub(super) struct Output {
     used: SlotMask,
     len: usize,
     traces: usize,
-    gap: tpck::trace::PendingGap,
+    gap: tpck::capture::PendingGap,
+    raw_gap: tpck::capture::PendingGap,
     encoder: tpck::Encoder,
     diagnostic: bool,
 }
@@ -70,7 +73,8 @@ impl Output {
                 used: 0,
                 len: 0,
                 traces: 0,
-                gap: tpck::trace::PendingGap::EMPTY,
+                gap: tpck::capture::PendingGap::EMPTY,
+                raw_gap: tpck::capture::PendingGap::EMPTY,
                 encoder: tpck::Encoder::EMPTY,
                 diagnostic: false,
             });
@@ -84,11 +88,19 @@ impl Output {
     }
     pub(super) fn can_dispatch(&self) -> bool {
         // A UART boundary may also have to enqueue an older trace loss marker.
-        self.len - self.traces + usize::from(self.gap.pending()) < COMMAND_WATERMARK
+        self.len - self.traces
+            + usize::from(self.gap.pending())
+            + usize::from(self.raw_gap.pending())
+            < COMMAND_WATERMARK
     }
     pub(super) fn boundary(&mut self, kind: Kind, reply: &[u8]) {
         self.flush_trace_gap(true);
+        self.flush_raw_gap(true);
         self.enqueue(kind, tpck::TRPC, reply);
+    }
+    pub(super) fn raw_result(&mut self, port: u8, data: &[u8]) {
+        self.flush_raw_gap(true);
+        self.enqueue(Kind::Result(port), tpck::TN4, data);
     }
     pub(super) fn set_header(&mut self, header: tpck::Header) {
         self.encoder.set_header(header);
@@ -129,13 +141,13 @@ impl Output {
             self.enqueue(kind, tpck::NORMAL_TRACE, &data);
         }
     }
-    fn lost(kind: Kind, ms: u32, errors: &mut ErrorBook) {
-        let (p, code) = match kind {
-            Kind::Rx(p) => (p, LineError::RawValidDrop),
-            Kind::Invalid(p) => (p, LineError::RawInvalidDrop),
-            _ => unreachable!(),
-        };
-        errors.line(usize::from(p), code, ms);
+    pub(super) fn flush_raw_gap(&mut self, boundary: bool) {
+        // Leave room for a capture after the marker, even under steady overload.
+        if (boundary || self.len - self.traces + 1 < RX_WATERMARK)
+            && let Some(data) = self.raw_gap.take()
+        {
+            self.enqueue(Kind::Fence, tpck::TN4, &data);
+        }
     }
     fn remove(&mut self, pos: usize) -> Kind {
         let slot = self.order[pos];
@@ -155,29 +167,27 @@ impl Output {
     pub(super) fn capture(
         &mut self,
         kind: Kind,
+        extended: bool,
         parts: [&[u8]; 2],
         ms: u32,
         errors: &mut ErrorBook,
     ) {
-        let first = usize::from(self.encoder.started());
-        if self.len - self.traces >= RX_WATERMARK {
-            if matches!(kind, Kind::Rx(_))
-                && let Some(i) = self.order[first..self.len]
-                    .iter()
-                    .position(|&s| matches!(self.records[usize::from(s)].kind, Kind::Invalid(_)))
-            {
-                let old = self.remove(first + i);
-                Self::lost(old, ms, errors);
-            } else {
-                Self::lost(kind, ms, errors);
-                return;
-            }
-        }
-        let (event, port) = match kind {
-            Kind::Rx(port) => (tpck::capture::NATIVE, port),
-            Kind::Invalid(port) => (tpck::capture::INVALID, port),
+        let (event, port, code) = match kind {
+            Kind::Rx(port) => (tpck::capture::NATIVE, port, LineError::RawValidDrop),
+            Kind::Invalid(port) => (tpck::capture::INVALID, port, LineError::RawInvalidDrop),
             _ => unreachable!(),
         };
+        self.flush_raw_gap(false);
+        // Never evict a retained observation: its position relative to a gap
+        // matters. Reserve the last capture slot for a link-valid frame.
+        let limit = RX_WATERMARK - usize::from(matches!(kind, Kind::Invalid(_)));
+        if self.len - self.traces >= limit || self.raw_gap.pending() {
+            errors.line(usize::from(port), code, ms);
+            if extended {
+                self.raw_gap.lost(usize::from(port));
+            }
+            return;
+        }
         self.observation(
             kind,
             tpck::TN4,

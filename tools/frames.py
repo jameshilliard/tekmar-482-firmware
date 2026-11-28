@@ -59,6 +59,11 @@ class Decoder:
 
 
 def describe(data):
+    if data[:1] == b"\x05" and len(data) == 10 and 0 < data[1] < 32:
+        mask = data[1]
+        lost = int.from_bytes(data[2:], "little")
+        if lost >= mask.bit_count():
+            return f"capture_gap port_mask=0x{mask:02x} dropped={lost}"
     if len(data) < 2 or data[1] >= 5:
         raise ValueError("invalid raw port or header")
     kind, port = data[:2]

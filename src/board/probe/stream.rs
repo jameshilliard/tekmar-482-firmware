@@ -10,8 +10,6 @@ use tekmar_482_firmware::diagnostics::timing::LinkTiming;
 use tekmar_482_firmware::tn4::{ALL_PORTS_MASK, LAST_PORT, MAX_BYTES, PORT_COUNT};
 use tekmar_482_firmware::tpck::{capture, raw, trace};
 const MOVE_QUEUE_CAPACITY: usize = 128;
-const NORMAL_MODE: u8 = 0;
-const RAW_MODE: u8 = 1;
 use embassy_futures::yield_now;
 use tekmar_482_firmware::uptime::Uptime;
 use tekmar_482_firmware::{
@@ -210,9 +208,7 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
     let mut decoder = tpck::Decoder::default();
     let out = Output::take();
     let mut baud = Acquisition::default();
-    let mut raw = false;
-    let mut raw_extensions = false;
-    let mut mode_transition = false;
+    let mut mode = tpck::mode::Selection::NORMAL;
     let mut trace_mask = 0u8;
     let mut reboot = false;
     let mut occupied = [false; PORT_COUNT];
@@ -229,6 +225,8 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
     let mut timing = LinkTiming::EMPTY;
     let mut last_service = None;
     loop {
+        let raw = mode.raw();
+        let raw_extensions = mode.extended();
         let us = crate::board::panel::now();
         timing.begin_pass(us);
         let time = uptime.sample(us);
@@ -269,6 +267,7 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
             if raw {
                 out.capture(
                     Kind::Rx(p as u8),
+                    raw_extensions,
                     [body, raw_extensions.then_some(frame.flags).as_slice()],
                     time.millis,
                     errors,
@@ -342,7 +341,7 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
                 let [lo, hi] = fault.bits.to_le_bytes();
                 let parts: [&[u8]; 2] = [&[fault.reason, lo, hi], fault.bytes];
                 if raw && raw_extensions {
-                    out.capture(Kind::Invalid(p as u8), parts, time.millis, errors);
+                    out.capture(Kind::Invalid(p as u8), true, parts, time.millis, errors);
                 } else if !raw && listening {
                     if trace_mask & (1 << p) != 0 {
                         out.trace(capture::INVALID, p, time.millis, parts, errors);
@@ -560,9 +559,8 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
                     },
                     outcome_byte(result),
                 ];
-                out.enqueue(
-                    Kind::Result(p as u8),
-                    tpck::TN4,
+                out.raw_result(
+                    p as u8,
                     if result == Outcome::Ack {
                         &body[..3]
                     } else {
@@ -586,8 +584,9 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
         // Empty the 16-byte UART FIFO, but return to the line timers after
         // dispatching one command even if more bytes are already available.
         out.flush_trace_gap(false);
+        out.flush_raw_gap(false);
         'receive: for _ in 0..uart0::FIFO_BYTES {
-            if reboot || mode_transition || !out.can_dispatch() {
+            if reboot || mode.transitioning() || !out.can_dispatch() {
                 break 'receive;
             }
             baud.poll(now[0], &mut decoder);
@@ -644,9 +643,8 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
                                     occupied[p] = raw_extensions;
                                     match attempt {
                                         Ok(attempt) => sending[p] = Some(attempt),
-                                        Err(reason) if raw_extensions => out.enqueue(
-                                            Kind::Result(*port),
-                                            tpck::TN4,
+                                        Err(reason) if raw_extensions => out.raw_result(
+                                            *port,
                                             &[raw::TX_RESULT, *port, raw::status::REJECTED, reason],
                                         ),
                                         Err(_) => {}
@@ -700,28 +698,21 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
                                 (method::LINK_TIMING, _, _) => {
                                     call.error(BridgeError::InvalidRequest)
                                 }
-                                (
-                                    method::SET_BRIDGE_MODE,
-                                    service::UPDATE,
-                                    [m @ NORMAL_MODE..=RAW_MODE, options @ 0..=raw::EXTENSIONS],
-                                ) if *m == RAW_MODE || *options == 0 => {
-                                    if busy {
-                                        call.error(BridgeError::Busy)
-                                    } else {
-                                        if raw != (*m == RAW_MODE) {
-                                            trace_mask = 0;
-                                            inventory.reset();
-                                            last_service = None;
-                                            panel.borrow_mut().reset_sequence();
-                                        }
-                                        raw = *m == RAW_MODE;
-                                        raw_extensions = *options == raw::EXTENSIONS;
-                                        mode_transition = true;
-                                        if !raw || !raw_extensions {
+                                (method::SET_BRIDGE_MODE, service::UPDATE, body) => {
+                                    match mode.select(body, busy) {
+                                        Err(error) => call.error(error),
+                                        Ok(reset) => {
+                                            if reset {
+                                                trace_mask = 0;
+                                                inventory.reset();
+                                                last_service = None;
+                                                panel.borrow_mut().reset_sequence();
+                                            }
+                                            // A newly attached Raw host is passive until it opts in.
                                             ack_mask = 0;
                                             response_pin = core::array::from_fn(|_| None);
+                                            call.ok(call.body)
                                         }
-                                        call.ok(call.body)
                                     }
                                 }
                                 (
@@ -887,7 +878,7 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
                             reboot = reply.after_drain == AfterDrain::EnterRom;
                             let kind = if reboot {
                                 Kind::Reboot
-                            } else if mode_transition {
+                            } else if mode.transitioning() {
                                 Kind::Mode
                             } else if matches!(
                                 call.method,
@@ -911,6 +902,7 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
                 Ok(None) => break,
             }
         }
+        let raw = mode.raw();
         if !raw
             && !reboot
             && out.can_receive()
@@ -934,7 +926,7 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
             out.enqueue(Kind::Control, tpck::TRPC, report.payload());
         }
         if !reboot
-            && (!raw || raw_extensions)
+            && (!raw || mode.extended())
             && out.can_diagnose()
             && let Some(body) = errors.next_report()
         {
@@ -947,14 +939,9 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
         match out.pump(&mut uart, errors, time.millis) {
             Some(Kind::Result(p)) => occupied[p as usize] = false,
             Some(Kind::Mode) => {
-                let header = if raw {
-                    tpck::Header::Literal
-                } else {
-                    tpck::Header::Escaped
-                };
+                let header = mode.acknowledged();
                 out.set_header(header);
                 decoder.set_header(header);
-                mode_transition = false;
             }
             Some(Kind::Reboot) => {
                 drop(response_pin);
