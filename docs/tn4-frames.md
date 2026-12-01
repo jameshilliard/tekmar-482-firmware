@@ -449,6 +449,14 @@ of the scan. In the physical test, Raw mode produced the full burst only
 with link ACK enabled on the receiving port. Normal mode handles that
 link ACK itself.
 
+The 486 also broadcasts a distinct 17F request with destination `FF`,
+count `12` (18 keys), and keys `19 1A 1B 1C 1D 21 22 23 24 27 28 29
+2A 2B 2C 2D 2E 30` on all ports. This is not zone 31's targeted scan.
+Reports retain their ordinary 17E source address and may come from more
+than one peer. The client exposes the frame builder for Raw mode but does
+not feed these responses to its single-peer status collector or claim a
+complete broadcast from a single reply.
+
 For applications 5 and 6, the 485 J1237G host addresses the zone and
 requests only the shared water detection and slab temperature keys by
 default. Preserve additional keys if actually reported. The new mode
@@ -634,7 +642,7 @@ supports them. Fields are listed in transmitted order.
 | `0x010` | ZoneSynchAdjustment | Synchronization, purging and target mode, one byte each. |
 | `0x011` | ZoneSynchQuery | No payload defined. |
 | `0x173` | TankStatus | Tank ID, pump output percentage, tank reading, target, each one byte. The reference's tank validity test compares a byte with a word sentinel; do not infer a scale from it. |
-| `0x17f` | SnowmeltZoneStatusRequest | Destination type [2:0], ID [7:3]; count; that many one-byte keys. Unlike the report, no values follow the keys. |
+| `0x17f` | SnowmeltZoneStatusRequest | Destination type [2:0], ID [7:3], or `FF` broadcast; count; that many one-byte keys. Unlike the report, no values follow the keys. |
 | `0x1f3` | IORequestResponse | Same subnet/node/channel/type/u16 value layout as IOChangeReport. |
 | `0x1f4` | IORequest | Subnet, node, channel. |
 | `0x1f5` | IODiscoverReport | Subnet, node, channel, channel count, six label bytes, type, u16 value. |

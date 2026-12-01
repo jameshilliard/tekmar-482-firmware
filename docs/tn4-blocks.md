@@ -57,12 +57,16 @@ The masks in actual reports establish available data, not these lists.
 
 The 486's extended catalog additionally identifies product 117801 as
 the Smart Heat Pump Control 291 and 115001 as the Smart Boiler Control
-294. Their candidate block lists come from its 38-product support table;
+294, and product 108402 as snowmelt control 671. Their candidate block
+lists come from its 38-product support table;
 they do not establish live support or writable fields. Its poller tries
 selectors 0..15 for blocks 43 and 98 and 0, 1 and 81 for block 44.
 The client uses those wider candidates for the 291 and 294 where their
 profiles include the block. On a physical 402, block 44 selector 1 did
 not answer, so the 486's broad probe set is not a per-model guarantee.
+The 486 also suggests blocks 8B..92 and 98 for the 406. Its poller tries
+selectors 0 and 1 for 8B..92 and 0..15 for 98; these remain read hints,
+not a claim that every 406 revision reports all of them.
 
 SW 11's `Block.fixup_device_identification` corrects four early devices
 that transmit a byte-swapped J number. With a matching cataloged product,

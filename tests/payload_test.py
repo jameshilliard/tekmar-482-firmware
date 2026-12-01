@@ -291,6 +291,14 @@ class PayloadTests(unittest.TestCase):
             self.assertEqual(query.keys, app.status_keys)
             self.assertEqual(query.payload[0], 0x12 if app is SnowmeltApplication.SENSOR_ONLY else 0x11)
 
+    def test_486_snowmelt_broadcast_has_no_single_destination(self):
+        fields = decode(0x17f, "ff12 19 1a 1b 1c 1d 21 22 23 24 27 28 29 2a 2b 2c 2d 2e 30")
+        self.assertEqual(fields, {
+            "broadcast": True, "count": 18,
+            "keys_hex": "191a1b1c1d212223242728292a2b2c2d2e30",
+        })
+        self.assertNotIn("broadcast", decode(0x17f, "110119"))
+
     def test_485_read_profiles_and_minimum_room_heat(self):
         thermostat = identify_product(105101, 1240)
         self.assertEqual(thermostat.model, "554")
@@ -849,6 +857,9 @@ class PayloadTests(unittest.TestCase):
             (101103, 0x38, 8, {}, (0, 1, 2, 3)),
             (103301, 0x44, 8, {}, (0, 129)),
             (104106, 0x44, 8, {}, (0,)),
+            (104106, 0x8b, 8, {}, (0, 1)),
+            (104106, 0x92, 8, {}, (0, 1)),
+            (104106, 0x98, 8, {0x97: 0}, tuple(range(16))),
             (117801, 0x43, 8, {0x35: 0}, tuple(range(16))),
             (117801, 0x98, 8, {0x97: 0}, tuple(range(16))),
             (115001, 0x43, 8, {0x35: 0}, tuple(range(16))),
@@ -894,7 +905,12 @@ class PayloadTests(unittest.TestCase):
                                     (9101102, 101102), (103301, 104103)):
             fields = decode_payload(0x2e7, b"\0\0\x07" + reported.to_bytes(3, "little"))
             self.assertEqual(fields["corrected_product_number"], corrected)
-        self.assertEqual(identify_product(108402).candidate_blocks, (0,))
+        self.assertEqual(identify_product(108402).candidate_blocks, (
+            0x00, 0x0e, 0x14, 0x44, 0x48, 0x49, *range(0x71, 0x79),
+            *range(0x7a, 0x7e), *range(0xc0, 0xc4), 0xd0,
+        ))
+        self.assertTrue(set(range(0x8b, 0x93)) | {0x98} <=
+                        set(identify_product(104106).candidate_blocks))
         for number, model in ((108402, "671"), (101103, "033")):
             # Missing J permits a unique product match; supported J=0 is corrupt.
             data = number.to_bytes(3, "little")
