@@ -15,14 +15,17 @@ make check
 
 Rustup selects stable Rust 1.100.0 and supplies matching rust-src. The
 [ARMv4T bare-metal target](https://doc.rust-lang.org/rustc/platform-support/armv4t-none-eabi.html)
-needs Cargo to build core from source. This still uses the unstable
-`-Zbuild-std=core` Cargo option: the Makefile sets `RUSTC_BOOTSTRAP=1` only
-on cross-build and cross-Clippy commands, not globally. The production
-runtime uses the Embassy revision pinned in Cargo.lock. The Rust application
-uses Thumb-1 for compact code in flash. Reset
-vectors, interrupt masking and the ROM handoff use ARM instructions.
-The release profile uses `opt-level = "s"`, full LTO, a single codegen
-unit and abort-on-panic. Compare **revision-stamped binaries** when tuning:
+needs Cargo to build core from source. For
+[`-Zbuild-std=core`](https://doc.rust-lang.org/cargo/reference/unstable.html#build-std),
+the Makefile scopes `RUSTC_BOOTSTRAP=1` to ARM builds and cross-Clippy;
+host unit tests do not need it. Overriding
+Cargo's channel alone does not work on the pinned toolchain: Cargo passes
+`-Z unstable-options` to stable rustc when building target dependencies.
+The firmware uses the Embassy revision pinned in Cargo.lock and Thumb-1 for
+compact code in flash. Reset vectors, interrupt masking and the ROM handoff
+use ARM instructions.
+The release profile uses `opt-level = "s"`, full LTO and a single codegen
+unit. Compare **revision-stamped binaries** when tuning:
 `"s"` currently produces a smaller image than `"z"` on the pinned toolchain.
 Debug information stays in the ELF, not in the binary loaded on the device.
 `make image` alone builds the ELF, binary and Intel HEX under
@@ -34,11 +37,19 @@ and 187500 baud in the emulator. It tests all five capture/TX paths, UART
 backpressure, panel deadlines, stack headroom and the handoff to ROM.
 Neither compilation nor emulation writes a physical device.
 
-Every firmware link rejects reachable Rust panics. The panic handler refers to
-an intentionally undefined symbol: if the optimizer cannot eliminate every
-call, there is no image to install. `make panic-proof` runs just the production
-link; `make image` and `make check` use that same ELF. This check does not rule
-out hardware faults, unsafe-code errors or stalls.
+**No target executable may contain a reachable Rust panic.** The board
+linker requires the shared bare-metal panic handler, which calls an
+intentionally undefined symbol. This applies to every profile and both flash
+and SRAM, including direct Cargo builds. If the compiler cannot eliminate a
+panic path, the link fails; switching to a reset, halt or immediate abort is
+not a fallback. Host-only tools and unit tests retain their normal panic
+behavior.
+
+`make check` also links small dev and release test programs with each memory
+layout. It verifies that a panic-free program links, and that a reachable
+panic or a substitute handler does not. These are link checks, not a claim
+that the whole unoptimized application fits in SRAM or that hardware cannot
+fault.
 
 The firmware keeps [tRPC method IDs](src/trpc/method.rs),
 [native message IDs](src/tn4/message.rs), [block IDs](src/tn4/block.rs)

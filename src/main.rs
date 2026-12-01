@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use core::{arch::global_asm, panic::PanicInfo, ptr};
+use core::{arch::global_asm, ptr};
 
 global_asm!(include_str!("startup.S"), options(raw));
 mod runtime;
@@ -144,14 +144,4 @@ unsafe extern "C" fn firmware_main() -> ! {
     // Reset transfers exclusive ownership; neither resource can be taken again
     // by safe Rust. The large objects stay in their linker-assigned RAM banks.
     unsafe { reset_resource(&raw mut EXECUTOR).start(board::probe::BootResources::from_reset()) }
-}
-
-#[panic_handler]
-fn panic(_: &PanicInfo) -> ! {
-    // Intentionally undefined: no image may link with a reachable Rust panic.
-    unsafe extern "C" {
-        #[link_name = "ERROR_tekmar_482_firmware_contains_a_reachable_panic"]
-        fn reachable_panic() -> !;
-    }
-    unsafe { reachable_panic() }
 }

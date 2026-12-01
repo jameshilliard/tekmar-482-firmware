@@ -1,4 +1,6 @@
 ENTRY(_start)
+EXTERN(__tekmar_no_panic_guard)
+ASSERT(DEFINED(__tekmar_no_panic_guard), "missing target panic guard")
 MEMORY {
     /* Stay inside the sectors erased by the stock J1196J updater. */
     IMAGE (rx) : ORIGIN = DEFINED(__ram_trial) ? 0x40001000 : 0,
