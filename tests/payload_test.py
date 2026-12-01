@@ -767,6 +767,20 @@ class PayloadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             NativeStatusQuery.for_snowmelt_device(255, 1)
 
+        scan = NativeStatusQuery.snowmelt_scan(1)
+        self.assertEqual(scan.payload, bytes.fromhex("0701ff"))
+        self.assertTrue(scan.is_snowmelt_scan)
+        self.assertEqual(scan.keys, b"")
+        self.assertEqual(
+            scan.match(0x17e, 0, bytes.fromhex("0902010000190200")),
+            ReplyPart(frozenset((1, 0x19)), 0),
+        )
+        self.assertIsNone(scan.match(0x17e, 0, bytes.fromhex("0a01010000")))
+        self.assertIsNone(scan.match(0x17e, 0, bytes.fromhex("1101010000")))
+        for payload in (bytes.fromhex("070119"), bytes.fromhex("0702ff19"), bytes.fromhex("6701ff")):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                NativeStatusQuery(StatusRequest.SNOWMELT, payload)
+
     def test_writer_registry_and_independent_full_widths(self):
         # SW 11 BlockTypesIn.write lengths plus the model's TankUsage reset.
         groups = {
@@ -835,6 +849,10 @@ class PayloadTests(unittest.TestCase):
             (101103, 0x38, 8, {}, (0, 1, 2, 3)),
             (103301, 0x44, 8, {}, (0, 129)),
             (104106, 0x44, 8, {}, (0,)),
+            (117801, 0x43, 8, {0x35: 0}, tuple(range(16))),
+            (117801, 0x98, 8, {0x97: 0}, tuple(range(16))),
+            (115001, 0x43, 8, {0x35: 0}, tuple(range(16))),
+            (115001, 0x44, 8, {}, (0, 1, 129)),
             (102002, 0x44, 8, {}, (0, 1)),
             (103301, 0x43, 8, {0x35: 0}, (0,)),
             (102002, 0x43, 8, {0x35: 0x84}, (2, 7)),
@@ -857,6 +875,9 @@ class PayloadTests(unittest.TestCase):
             (10599181, 1118, "541"), (10599181, 1116, "542"),
             (103301, 1191, "402"), (104103, 1206, "402"),
             (105801, 1226, "654"),
+            (117801, 1200, "291"), (115001, 1200, "294"),
+            (900001, 1118, "541"), (9101101, 1141, "161"),
+            (9101102, 1142, "162"),
         ):
             with self.subTest(number=number, j=j):
                 fields = decode_payload(0x2e7, b"\0\0\x1f" + number.to_bytes(3, "little") + j.to_bytes(2, "little"))
@@ -867,6 +888,12 @@ class PayloadTests(unittest.TestCase):
         self.assertNotIn("model", decode_payload(0x2e7, b"\0\0\x07" + (101901).to_bytes(3, "little")))
         self.assertIn(0x22, identify_product(103301).candidate_blocks)
         self.assertIn(0xcd, identify_product(105801).candidate_blocks)
+        self.assertEqual(identify_product(117801).candidate_blocks[-1], 0x98)
+        self.assertNotIn(0x98, identify_product(115001).candidate_blocks)
+        for reported, corrected in ((900001, 99301), (9101101, 101101),
+                                    (9101102, 101102), (103301, 104103)):
+            fields = decode_payload(0x2e7, b"\0\0\x07" + reported.to_bytes(3, "little"))
+            self.assertEqual(fields["corrected_product_number"], corrected)
         self.assertEqual(identify_product(108402).candidate_blocks, (0,))
         for number, model in ((108402, "671"), (101103, "033")):
             # Missing J permits a unique product match; supported J=0 is corrupt.

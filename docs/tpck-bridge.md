@@ -305,6 +305,15 @@ Only the following request IDs and argument shapes are admitted (IDs in hex):
 | 1F4 / 1F3 | I/O subnet, I/O node, channel | All three payload bytes echoed. |
 | 1F6 / 1F5 | I/O subnet, I/O node | Distinct channel IDs from one source; changing counts do not establish completion. |
 | 17F / 17E | role/number byte, key count, 1..61 ordered keys | Matching role and one-based reporting number; all distinct requested keys, potentially over several reports. |
+| 17F / 17E zone scan | `((zone - 1) << 3) \| 7`, `01`, `FF` | Zone-role reports from the configured number; preserve every reported key, including unknown values. |
+
+The zone scan has no advertised total or native terminal frame. New keys
+extend the reply window; after ten seconds without a new key, the gateway
+returns end 1 if any matching report arrived, or end 2 if none arrived.
+End 1 means the bounded observation settled, not that every possible key
+was reported. Repeated keys can update a value but cannot keep the read
+open indefinitely. The observed 654 sent a 12-frame burst over about
+12 seconds. The scan accepts zones 1..12, not sensor-only addresses.
 
 Every accepted query ends with exactly one terminal Report. Before that, each
 matching peer frame is a Report with `port 00 gateway_ms:u32 native_frame...`.

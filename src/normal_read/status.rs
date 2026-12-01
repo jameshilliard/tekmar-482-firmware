@@ -21,7 +21,7 @@ const FRAME_EVENT: u8 = 0;
 #[repr(u16)]
 enum Kind {
     ZoneSync = 0x011,
-    Snow = snowmelt::REQUEST as u16,
+    Snowmelt = snowmelt::REQUEST as u16,
     IoChannel = 0x1f4,
     IoDiscovery = 0x1f6,
     Access = 0x200,
@@ -37,7 +37,7 @@ impl Kind {
         use Kind::*;
         [
             ZoneSync,
-            Snow,
+            Snowmelt,
             IoChannel,
             IoDiscovery,
             Access,
@@ -51,10 +51,10 @@ impl Kind {
         .find(|&k| {
             k as u16 == id
                 && match (k, args) {
-                    (Snow, [addr, len, keys @ ..]) => {
+                    (Snowmelt, [addr, len, keys @ ..]) => {
                         !keys.is_empty()
                             && usize::from(*len) == keys.len()
-                            && snowmelt::report_address(*addr).is_some()
+                            && snowmelt::expected_report_address(*addr, keys).is_some()
                     }
                     (IoChannel, [_, _, _])
                     | (IoDiscovery, [_, _])
@@ -68,7 +68,7 @@ impl Kind {
     fn report(self) -> u32 {
         match self {
             Self::ZoneSync => tn4::message::ZONE_SYNC_ADJUSTMENT,
-            Self::Snow => snowmelt::REPORT,
+            Self::Snowmelt => snowmelt::REPORT,
             Self::IoChannel => 0x1f3,
             Self::IoDiscovery => 0x1f5,
             Self::Access => Self::Access as u32,
@@ -141,7 +141,8 @@ impl StatusRead {
         }
         let mut wanted = Items::default();
         let expected = match kind {
-            Kind::Snow => Some(args[2..].iter().filter(|&&k| wanted.insert(k)).count() as u8),
+            Kind::Snowmelt if snowmelt::is_zone_scan(args[0]) => None,
+            Kind::Snowmelt => Some(args[2..].iter().filter(|&&k| wanted.insert(k)).count() as u8),
             Kind::IoDiscovery => None, // first matching peer declares the number of channels
             _ => Some(1),
         };
@@ -186,22 +187,31 @@ impl StatusRead {
         if matches!(self.phase, Phase::Queued | Phase::Listening)
             && now.wrapping_sub(self.stamp) >= WINDOW_MS
         {
-            self.phase = Phase::Done(End::Expired);
+            let scan_answered = self.kind == Kind::Snowmelt
+                && snowmelt::is_zone_scan(self.args[0])
+                && self.covered > 0;
+            self.phase = Phase::Done(if scan_answered {
+                End::Complete
+            } else {
+                End::Expired
+            });
         }
     }
 
     fn accepts(&mut self, data: &[u8]) -> bool {
         match self.kind {
-            Kind::Snow => {
+            Kind::Snowmelt => {
                 let Some((address, pairs)) = snowmelt::status(data) else {
                     return false;
                 };
-                if Some(address) != snowmelt::report_address(self.args[0]) {
+                if Some(address) != snowmelt::expected_report_address(self.args[0], &self.args[2..])
+                {
                     return false;
                 }
+                let scan = snowmelt::is_zone_scan(self.args[0]);
                 let mut matched = false;
                 for pair in pairs {
-                    if self.wanted.has(pair[0]) {
+                    if scan || self.wanted.has(pair[0]) {
                         matched = true;
                         self.covered += u16::from(self.seen.insert(pair[0]));
                     }
@@ -280,13 +290,12 @@ impl StatusRead {
             self.phase = Phase::Done(End::ControlFull);
             return false;
         }
-        if let Some(expected @ 1..=u8::MAX) = self.expected {
-            if self.covered == u16::from(expected) {
-                self.phase = Phase::Done(End::Complete);
-            } else if self.covered > covered {
-                // Only new coverage extends the window, not updates to an old item.
-                self.stamp = now;
-            }
+        if matches!(self.expected, Some(expected) if expected > 0 && self.covered == u16::from(expected))
+        {
+            self.phase = Phase::Done(End::Complete);
+        } else if self.covered > covered {
+            // Only new coverage extends the window, not updates to an old item.
+            self.stamp = now;
         }
         true
     }

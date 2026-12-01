@@ -82,6 +82,9 @@ fn ten_read_only_exchanges_have_independent_wire_ids_shapes_and_link_outcomes() 
         (0x17f, &[194, 1, 0]),
         (0x17f, &[3, 1, 0]),
         (0x17f, &[1, 2, 0]),
+        (0x17f, &[7, 1, 0x19]),
+        (0x17f, &[7, 2, 0xff, 0x19]),
+        (0x17f, &[0x67, 1, 0xff]),
         (0x317, &[1]),
         (0x322, &[1, 0, 0, 0, 0]),
     ] {
@@ -90,6 +93,58 @@ fn ten_read_only_exchanges_have_independent_wire_ids_shapes_and_link_outcomes() 
     assert!(StatusRead::parse(&[0, 1, 0, 0xf7, 3], 0).is_none());
     assert!(StatusRead::parse(&[1, 0, 32, 0xf7, 3], 0).is_none());
     assert!(StatusRead::parse(&key(Some([2, 1]), 0x322, &[1, 0, 0, 0, 0]), 0).is_none());
+}
+
+#[test]
+fn snowmelt_zone_scan_collects_unknown_keys_until_the_reply_window_goes_idle() {
+    let mut read = StatusRead::parse(&key(Some([0, 13]), 0x17f, &[7, 1, 0xff]), 0).unwrap();
+    assert_eq!(
+        read.frame(2),
+        Request::new(2, &[0x17, 0xf0, 0, 3, 7, 1, 0xff])
+    );
+    read.sent(Outcome::Ack, 10);
+    assert!(!observe_at(
+        &mut read,
+        &wire(0x17e, 0, 45, &[10, 1, 1, 0, 0]),
+        90
+    ));
+    assert!(!observe_at(
+        &mut read,
+        &wire(0x17e, 0, 46, &[9, 1, 1, 0, 0]),
+        90
+    ));
+    assert!(!observe_at(
+        &mut read,
+        &wire(0x17e, 0, 45, &[17, 1, 1, 0, 0]),
+        90
+    ));
+    assert!(observe_at(
+        &mut read,
+        &wire(0x17e, 0, 45, &[9, 1, 1, 0, 0]),
+        100
+    ));
+    let next = 100 + WINDOW_MS - 1;
+    read.expire(next);
+    assert!(read.take_result(2).is_none());
+    assert!(observe_at(
+        &mut read,
+        &wire(0x17e, 0, 45, &[9, 1, 0x19, 2, 0]),
+        next
+    ));
+    assert!(observe_at(
+        &mut read,
+        &wire(0x17e, 0, 45, &[9, 1, 0x19, 3, 0]),
+        next + 100
+    ));
+    read.expire(next + WINDOW_MS - 1);
+    assert!(read.take_result(2).is_none());
+    read.expire(next + WINDOW_MS);
+    assert_eq!(&read.take_result(2).unwrap().payload()[5..], &[2, 1, 0]);
+
+    let mut silent = StatusRead::parse(&key(None, 0x17f, &[7, 1, 0xff]), 0).unwrap();
+    silent.sent(Outcome::NoAck, 1);
+    silent.expire(1 + WINDOW_MS);
+    assert_eq!(&silent.take_result(2).unwrap().payload()[5..], &[2, 2, 1]);
 }
 
 #[test]
@@ -114,6 +169,8 @@ fn sparse_snow_keys_and_channel_counts_never_combine_across_sources() {
         assert!(r.take_result(2).is_none());
     }
     r.expire(123 + WINDOW_MS);
+    assert!(r.take_result(2).is_none());
+    r.expire(932 + WINDOW_MS);
     assert_eq!(&r.take_result(2).unwrap().payload()[5..], &[2, 2, 0]);
 }
 

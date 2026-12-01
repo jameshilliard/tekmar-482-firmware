@@ -6,6 +6,8 @@ const ROLE_MASK: u8 = 7;
 const NUMBER_STEP: u8 = ROLE_MASK + 1;
 const ZONE: u8 = 1;
 const SENSOR: u8 = 2;
+const SCAN_ZONE: u8 = 7;
+const SCAN_KEY: u8 = 0xff;
 const MAX_ZONES: u8 = 12;
 const MAX_SENSORS: u8 = 24;
 const PAIR_BYTES: usize = 3;
@@ -18,12 +20,17 @@ fn limit(address: u8) -> Option<u8> {
     }
 }
 
-pub(crate) fn report_address(destination: u8) -> Option<u8> {
+pub(crate) fn expected_report_address(destination: u8, keys: &[u8]) -> Option<u8> {
     // Request destinations are zero-based; report sources are one-based.
-    if destination / NUMBER_STEP >= limit(destination)? {
-        return None;
+    let index = destination / NUMBER_STEP;
+    if destination & ROLE_MASK == SCAN_ZONE {
+        return (keys == [SCAN_KEY] && index < MAX_ZONES).then(|| (index + 1) * NUMBER_STEP + ZONE);
     }
-    Some(destination + NUMBER_STEP)
+    (index < limit(destination)?).then(|| destination + NUMBER_STEP)
+}
+
+pub(crate) fn is_zone_scan(destination: u8) -> bool {
+    destination & ROLE_MASK == SCAN_ZONE
 }
 
 pub(crate) fn status(data: &[u8]) -> Option<(u8, &[[u8; PAIR_BYTES]])> {

@@ -55,6 +55,15 @@ remain unidentified. For identified models, the 40 SW 11 read tables and
 the two additional J1237G tables (554 and 670) suggest blocks to try.
 The masks in actual reports establish available data, not these lists.
 
+The 486's extended catalog additionally identifies product 117801 as
+the Smart Heat Pump Control 291 and 115001 as the Smart Boiler Control
+294. Their candidate block lists come from its 38-product support table;
+they do not establish live support or writable fields. Its poller tries
+selectors 0..15 for blocks 43 and 98 and 0, 1 and 81 for block 44.
+The client uses those wider candidates for the 291 and 294 where their
+profiles include the block. On a physical 402, block 44 selector 1 did
+not answer, so the 486's broad probe set is not a per-model guarantee.
+
 SW 11's `Block.fixup_device_identification` corrects four early devices
 that transmit a byte-swapped J number. With a matching cataloged product,
 the 541 reports 24068 instead of 1118, the 542 reports 23556 instead of
@@ -66,6 +75,13 @@ unusable; a missing J can still leave an unambiguous product number.
 Raw capture and the decoded `product_number` and `j_number` retain the
 reported values. The decoder adds a `corrected_product_number` or
 `corrected_j_number` only where the corresponding quirk applies.
+
+The 486 also normalizes seven explicitly matched reported products:
+900001 to 99301 (541), 9101101 to 101101 (161), 9101102 to 101102
+(162), 103302 to 104101 (400), 103501 to 104102 (401), 103301 to
+104103 (402), and 107002 to 108401 (670). The decoder retains the
+reported product and exposes the normalized number separately; it does
+not infer a product from the J number alone.
 
 | Block (hex) | Report contents |
 | --- | --- |
@@ -98,6 +114,12 @@ reported values. The decoder adds a `corrected_product_number` or
 | 99..A2 | One u16 runtime in hours each: W1 heat/cool, W2 heat/cool, Y1 heat/cool, Y2 heat/cool, humidification, dehumidification. |
 | A3..A8 | Humidification/dehumidification setup, their setback targets, heat pump cycles, cooling purge minutes, onboard humidity sensor enable. |
 | A9..B0 | Five balance-point targets, balance-point schedule ID, W1 shutdown, W2 lockout, Y during W2, baseload mode, unoccupied humidity enable and humidity differential. |
+
+The 486 catalogs block `00`'s J number and revision byte as device
+identity fields. When both are present, the software label is `J` + the
+decimal J number + the revision letter (`0` = `A`, `1` = `B`, etc.);
+this is separate from the maximum tN4 protocol version. A partial block
+must not be presented as a complete software version.
 
 ## Thermostat Sensor Inputs
 

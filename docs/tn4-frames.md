@@ -436,6 +436,19 @@ sets. They are useful requests, not a promise that every key is reported.
 The six-bit frame length fits at most 61 request keys or 20 report pairs.
 Multiple reports can contribute; a missing key is unknown, not zero.
 
+The 486 sends a second, zone-only form of 17F: `((zone - 1) << 3) | 7`,
+count `01`, key `FF`. This is a request to scan the configured zone's
+status keys, not a report role or a request for literal key `FF`. The
+reply remains ordinary 17E with source `(zone << 3) | 1` and up to 20
+key/value pairs per frame. An observed 654 returned 45 distinct keys
+across 12 valid frames over about 12 seconds; keys without defined
+meanings remain raw. There was no separate terminal frame or advertised
+total. A host must accept multiple reports from the same native peer and
+use a bounded idle window; a link ACK or the first report is not the end
+of the scan. In the physical test, Raw mode produced the full burst only
+with link ACK enabled on the receiving port. Normal mode handles that
+link ACK itself.
+
 For applications 5 and 6, the 485 J1237G host addresses the zone and
 requests only the shared water detection and slab temperature keys by
 default. Preserve additional keys if actually reported. The new mode
