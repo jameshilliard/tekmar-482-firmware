@@ -136,13 +136,15 @@ impl StatusRead {
             (EXACT_PEER, s, n @ 0..=NODE_MASK) => Some([s, n]),
             _ => return None,
         };
-        if kind == Kind::Humidity && peer.map(|p| p[0]) != Some(args[0]) {
+        if kind == Kind::Humidity && peer.map(|p| p[0]) != args.first().copied() {
             return None;
         }
         let mut wanted = Items::default();
         let expected = match kind {
-            Kind::Snowmelt if snowmelt::is_zone_scan(args[0]) => None,
-            Kind::Snowmelt => Some(args[2..].iter().filter(|&&k| wanted.insert(k)).count() as u8),
+            Kind::Snowmelt if snowmelt::is_zone_scan(*args.first()?) => None,
+            Kind::Snowmelt => {
+                Some(args.get(2..)?.iter().filter(|&&k| wanted.insert(k)).count() as u8)
+            }
             Kind::IoDiscovery => None, // first matching peer declares the number of channels
             _ => Some(1),
         };
@@ -188,7 +190,11 @@ impl StatusRead {
             && now.wrapping_sub(self.stamp) >= WINDOW_MS
         {
             let scan_answered = self.kind == Kind::Snowmelt
-                && snowmelt::is_zone_scan(self.args[0])
+                && self
+                    .args
+                    .first()
+                    .copied()
+                    .is_some_and(snowmelt::is_zone_scan)
                 && self.covered > 0;
             self.phase = Phase::Done(if scan_answered {
                 End::Complete
@@ -204,11 +210,16 @@ impl StatusRead {
                 let Some((address, pairs)) = snowmelt::status(data) else {
                     return false;
                 };
-                if Some(address) != snowmelt::expected_report_address(self.args[0], &self.args[2..])
-                {
+                let Some((&requested, keys)) = self.args.split_first() else {
+                    return false;
+                };
+                let Some(keys) = keys.get(1..) else {
+                    return false;
+                };
+                if Some(address) != snowmelt::expected_report_address(requested, keys) {
                     return false;
                 }
-                let scan = snowmelt::is_zone_scan(self.args[0]);
+                let scan = snowmelt::is_zone_scan(requested);
                 let mut matched = false;
                 for pair in pairs {
                     if scan || self.wanted.has(pair[0]) {
@@ -280,13 +291,9 @@ impl StatusRead {
             return true;
         }
         self.peer = Some(peer);
-        let mut part = [0; super::MAX_RESULT];
-        part[0] = port;
-        part[1] = FRAME_EVENT;
-        part[2..super::RESULT_PREFIX].copy_from_slice(&now.to_le_bytes());
-        let end = super::RESULT_PREFIX + body.len();
-        part[super::RESULT_PREFIX..end].copy_from_slice(body);
-        if !publish(&Reply::report(method::NORMAL_STATUS_READ, &part[..end])) {
+        let [a, b, c, d] = now.to_le_bytes();
+        let mut part = Reply::report(method::NORMAL_STATUS_READ, &[port, FRAME_EVENT, a, b, c, d]);
+        if !part.append(body) || !publish(&part) {
             self.phase = Phase::Done(End::ControlFull);
             return false;
         }

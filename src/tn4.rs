@@ -44,6 +44,10 @@ pub const NODE_SHIFT: u32 = 6;
 pub const NODE_MASK: u8 = 0x1f;
 pub const PRIORITY_CLASS_ONE: u32 = 1 << 30;
 
+fn frame_len(last_header_byte: u8) -> usize {
+    HEADER_BYTES + usize::from(last_header_byte & PAYLOAD_MASK)
+}
+
 pub(crate) fn gateway_header(message: u32, len: usize) -> [u8; HEADER_BYTES] {
     (PRIORITY_CLASS_ONE | (message << MESSAGE_SHIFT) | len as u32).to_be_bytes()
 }
@@ -153,7 +157,7 @@ impl Receiver {
         Some(InvalidFrame {
             reason,
             bits: self.captured as u16,
-            bytes: &self.capture[..self.captured.div_ceil(8)],
+            bytes: self.capture.get(..self.captured.div_ceil(8)).unwrap_or(&[]),
             next_bit,
         })
     }
@@ -238,7 +242,7 @@ impl Receiver {
                 *counter = counter.saturating_add(1);
                 emit(Frame {
                     start_us: self.start,
-                    bytes: &self.bytes[..self.bits / 8],
+                    bytes: &self.bytes[..frame_len(self.bytes[HEADER_BYTES - 1])],
                     crc: self.received,
                     trailer,
                     early_start: self.early_start,
@@ -264,7 +268,11 @@ impl Receiver {
                 _ => {}
             }
             let offset = self.captured % 8;
-            let slot = &mut self.capture[self.captured / 8];
+            let Some(slot) = self.capture.get_mut(self.captured / 8) else {
+                self.failure = Some((invalid::BAD_END, next_bit));
+                self.state = State::Seek(0);
+                return None;
+            };
             if offset == 0 {
                 *slot = 0;
             }
@@ -314,13 +322,15 @@ impl Receiver {
             }
             State::Data => {
                 self.crc = crc_bit(self.crc, high);
-                let byte = &mut self.bytes[self.bits / 8];
+                let Some(byte) = self.bytes.get_mut(self.bits / 8) else {
+                    self.failure = Some((invalid::BAD_END, next_bit));
+                    self.state = State::Seek(0);
+                    return None;
+                };
                 *byte = (*byte << 1) | b;
                 self.bits += 1;
                 if self.bits >= HEADER_BYTES * 8
-                    && self.bits
-                        == (HEADER_BYTES + usize::from(self.bytes[HEADER_BYTES - 1] & PAYLOAD_MASK))
-                            * 8
+                    && self.bits == frame_len(self.bytes[HEADER_BYTES - 1]) * 8
                 {
                     State::Check(CRC_BITS)
                 } else {

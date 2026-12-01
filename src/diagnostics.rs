@@ -12,13 +12,12 @@ pub const PANEL_BYTES: usize = 5 * size_of::<u32>() + 2 * size_of::<u64>();
 
 fn pack<const N: usize>(parts: &[&[u8]]) -> [u8; N] {
     let mut bytes = [0; N];
-    let mut rest = &mut bytes[..];
-    for part in parts {
-        let (dest, next) = rest.split_at_mut(part.len());
-        dest.copy_from_slice(part);
-        rest = next;
+    for (dest, src) in bytes
+        .iter_mut()
+        .zip(parts.iter().flat_map(|part| part.iter()))
+    {
+        *dest = *src;
     }
-    debug_assert!(rest.is_empty());
     bytes
 }
 

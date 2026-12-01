@@ -8,13 +8,11 @@ use super::{
     },
     read, write,
 };
-use heapless::Vec;
-use tekmar_482_firmware::onboard_test::{Notice, OnboardTest};
+use tekmar_482_firmware::onboard_test::{Notice, OnboardTest, PanelInputs, PanelNotices};
 use tekmar_482_firmware::tn4::PORT_COUNT;
 
 const SCS: usize = 0xe01f_c1a0;
 const PINSEL2: usize = 0xe002_c014;
-pub const SAMPLE_MS: u64 = 20;
 const FAST_GPIO_BOTH_PORTS: u32 = 3;
 const DIP_BUTTON_MUX: u32 = (3 << 14) | (3 << 28);
 const TRACE_ENABLE: u32 = 1 << 3;
@@ -59,14 +57,13 @@ pub struct Panel {
     saved_mask0: u32,
     saved_mask1: u32,
     saved_power: u32,
-    last_sample: u8,
-    stable: u8,
+    inputs: PanelInputs,
     boot: u8,
     presses: u64,
     dip_changes: u64,
     test_start: Option<u32>,
     sequence: OnboardTest,
-    notices: Vec<Notice, 3>,
+    notices: PanelNotices,
     activity: [Option<u32>; PORT_COUNT],
     lit: u8,
 }
@@ -108,14 +105,13 @@ impl Panel {
             saved_mask0,
             saved_mask1,
             saved_power,
-            last_sample: boot,
-            stable: boot,
+            inputs: PanelInputs::new(now(), boot),
             boot,
             presses: 0,
             dip_changes: 0,
             test_start: None,
             sequence: OnboardTest::default(),
-            notices: Vec::new(),
+            notices: PanelNotices::default(),
             activity: [None; PORT_COUNT],
             lit: 0,
         }
@@ -135,39 +131,35 @@ impl Panel {
     }
 
     pub fn observe(&mut self, port: usize) {
-        self.activity[port] = Some(now());
+        if let Some(seen) = self.activity.get_mut(port) {
+            *seen = Some(now());
+        }
     }
 
     pub fn reset_sequence(&mut self) {
         self.sequence = OnboardTest::default();
-        self.notices.clear();
+        self.notices = PanelNotices::default();
     }
 
     pub fn take_notice(&mut self) -> Option<Notice> {
-        (!self.notices.is_empty()).then(|| self.notices.remove(0))
+        self.notices.pop_oldest()
     }
 
-    pub fn poll(&mut self) {
-        let time = now();
-        let sample = inputs();
-        let mut pressed = false;
-        if sample == self.last_sample && sample != self.stable {
-            if (sample ^ self.stable) & DIP_INPUT != 0 {
-                self.dip_changes = self.dip_changes.saturating_add(1);
-            }
-            if sample & !self.stable & TEST_INPUT != 0 {
-                self.presses = self.presses.saturating_add(1);
-                pressed = true;
-            }
-            self.stable = sample;
+    pub fn poll_at(&mut self, time: u32) {
+        let Some(changed) = self.inputs.sample(time, inputs) else {
+            return;
+        };
+        let stable = self.inputs.stable();
+        if changed & DIP_INPUT != 0 {
+            self.dip_changes = self.dip_changes.saturating_add(1);
         }
-        self.last_sample = sample;
+        let pressed = changed & stable & TEST_INPUT != 0;
+        if pressed {
+            self.presses = self.presses.saturating_add(1);
+        }
         self.sequence
-            .poll(time, pressed, self.stable & DIP_INPUT != 0, |notice| {
-                // At most three distinct fields. Under UART backpressure keep their latest
-                // unsent values in observation order, without stalling the button sampler.
-                self.notices.retain(|n| n.method() != notice.method());
-                self.notices.push(notice).unwrap();
+            .poll(time, pressed, stable & DIP_INPUT != 0, |notice| {
+                self.notices.publish(notice)
             });
         let mut mask = u8::from(self.sequence.indicator(time)) << PORT_COUNT;
         for (port, seen) in self.activity.iter_mut().enumerate() {
@@ -201,7 +193,7 @@ impl Panel {
             }
         }
         tekmar_482_firmware::diagnostics::panel(
-            [u32::from(self.boot), u32::from(self.stable)],
+            [u32::from(self.boot), u32::from(self.inputs.stable())],
             [self.presses, self.dip_changes],
             [
                 u32::from(self.lit),

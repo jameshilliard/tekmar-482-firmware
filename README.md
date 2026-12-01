@@ -34,6 +34,12 @@ and 187500 baud in the emulator. It tests all five capture/TX paths, UART
 backpressure, panel deadlines, stack headroom and the handoff to ROM.
 Neither compilation nor emulation writes a physical device.
 
+Every firmware link rejects reachable Rust panics. The panic handler refers to
+an intentionally undefined symbol: if the optimizer cannot eliminate every
+call, there is no image to install. `make panic-proof` runs just the production
+link; `make image` and `make check` use that same ELF. This check does not rule
+out hardware faults, unsafe-code errors or stalls.
+
 The firmware keeps [tRPC method IDs](src/trpc/method.rs),
 [native message IDs](src/tn4/message.rs), [block IDs](src/tn4/block.rs)
 and [Raw bridge record codes](src/tpck/raw.rs) in separate namespaces.
@@ -50,19 +56,17 @@ This skips an already-current build and verifies the revision after an update.
 ### Execution model
 
 The ARM7TDMI port uses Embassy's cooperative thread executor, ARM7 IRQ/FIQ
-critical sections and portable atomics. The bridge task handles UART
-packet framing, mode changes, streaming and ROM handoff. It captures idle bus traffic
-while waiting on commands and replies. A separate timed task debounces the
-panel inputs and updates the indicators even while the bridge awaits UART
-space.
+critical sections and portable atomics. Reset hands the linker-placed buffers
+and a fresh Embassy task slot to the bridge once. No task can take them again.
+The bridge owns UART framing, mode changes, streaming, ROM handoff and the
+front panel. It yields to the executor after each bounded service pass.
 
-Embassy time uses the free-running PWM counter at 1 MHz and extends its
-32-bit ticks across wraps. Timer0 and Timer1 remain dedicated to tN4 edge
-capture and may restart on mode changes without moving Embassy time.
-Peripheral readiness is polled, not VIC interrupt driven: the executor
-spins and streaming yields after each bounded service pass. Link ACK
-slots and transmit edges are driven from the capture timers, not from
-Embassy task delays.
+Timer0 and Timer1 are dedicated to tN4 capture, link ACK slots and transmit
+edges. After servicing the lines the bridge checks the independent 1 MHz PWM
+counter for a panel sample, even under UART backpressure. Samples are at
+least 20 ms apart across counter wraps. A delayed pass takes one physical
+sample, not several catch-up samples. No shared timer queue or second task is
+needed. Peripheral readiness is polled rather than interrupt driven.
 
 The bridge snapshots completed frames from all five receivers before
 running the inventory handlers. Active transmitters are serviced after

@@ -18,13 +18,25 @@ const FIO0MASK: usize = gpio::FIO0 + gpio::MASK;
 const FIO0PIN: usize = gpio::FIO0 + gpio::PIN;
 
 #[derive(Clone, Copy)]
+enum CaptureTimer {
+    Timer0,
+    Timer1,
+}
+
+impl CaptureTimer {
+    fn base(self) -> usize {
+        TIMERS[self as usize]
+    }
+}
+
+#[derive(Clone, Copy)]
 struct CaptureInput {
     pin: u32,
-    timer: usize,
+    timer: CaptureTimer,
     channel: usize,
 }
 impl CaptureInput {
-    const fn new(pin: u32, timer: usize, channel: usize) -> Self {
+    const fn new(pin: u32, timer: CaptureTimer, channel: usize) -> Self {
         Self {
             pin,
             timer,
@@ -32,16 +44,16 @@ impl CaptureInput {
         }
     }
     fn timestamp(self) -> u32 {
-        read(TIMERS[self.timer] + CR0 + size_of::<u32>() * self.channel)
+        read(self.timer.base() + CR0 + size_of::<u32>() * self.channel)
     }
 }
 // Physical P0 pin, peripheral timer and CAP channel in gateway port order.
 const INPUTS: [CaptureInput; PORT_COUNT] = [
-    CaptureInput::new(4, 0, 1),
-    CaptureInput::new(11, 1, 1),
-    CaptureInput::new(6, 0, 2),
-    CaptureInput::new(10, 1, 0),
-    CaptureInput::new(2, 0, 0),
+    CaptureInput::new(4, CaptureTimer::Timer0, 1),
+    CaptureInput::new(11, CaptureTimer::Timer1, 1),
+    CaptureInput::new(6, CaptureTimer::Timer0, 2),
+    CaptureInput::new(10, CaptureTimer::Timer1, 0),
+    CaptureInput::new(2, CaptureTimer::Timer0, 0),
 ];
 
 fn next_edge_flags(high: bool) -> u32 {
@@ -89,7 +101,7 @@ impl Capture {
         let mut captures = [0; TIMERS.len()];
         for input in INPUTS {
             let flags = next_edge_flags(saved.initial & (1 << input.pin) != 0);
-            captures[input.timer] |= flags << (timer::CAPTURE_FIELD_BITS * input.channel);
+            captures[input.timer as usize] |= flags << (timer::CAPTURE_FIELD_BITS * input.channel);
         }
         for (t, ccr) in TIMERS.into_iter().zip(captures) {
             write(t + IR, timer::CLEAR_ALL_IRQS);
@@ -101,7 +113,7 @@ impl Capture {
 }
 
 mod stream;
-pub use stream::run;
+pub(crate) use stream::{BootResources, run};
 
 impl Drop for Capture {
     fn drop(&mut self) {

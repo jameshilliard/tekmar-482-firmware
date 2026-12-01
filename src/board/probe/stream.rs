@@ -4,7 +4,7 @@ use super::super::output::{Kind, Output};
 use super::super::panel::Panel;
 use super::super::transmit::{Attempt, LineDriver};
 use super::{CCR, Capture, CaptureInput, INPUTS, IR, TC, TIMERS, next_edge_flags, read, write};
-use core::cell::RefCell;
+use core::mem::MaybeUninit;
 use tekmar_482_firmware::diagnostics::errors::{ALL_SOURCES, ErrorBook, HostError, LineError};
 use tekmar_482_firmware::diagnostics::timing::LinkTiming;
 use tekmar_482_firmware::tn4::{ALL_PORTS_MASK, LAST_PORT, MAX_BYTES, PORT_COUNT};
@@ -43,25 +43,30 @@ impl Receivers {
 
     pub fn poll(&mut self, now: [u32; 2], mut report: impl FnMut(usize, Frame<'_>)) {
         let pending = TIMERS.map(|t| read(t + IR));
-        for (port, input) in INPUTS.iter().enumerate() {
+        for (port, ((input, rising), rx)) in INPUTS
+            .iter()
+            .zip(&mut self.rising)
+            .zip(&mut self.rx)
+            .enumerate()
+        {
             let (timer, ch) = (input.timer, input.channel);
-            let t = TIMERS[timer];
+            let t = timer.base();
             let flag = 1 << (timer::FIRST_CAPTURE_IRQ + ch);
             let mut emit = |f: Frame<'_>| report(port, f);
-            if pending[timer] & flag != 0 {
+            if pending[timer as usize] & flag != 0 {
                 let at = input.timestamp();
                 write(t + IR, flag);
-                let next = next_edge_flags(self.rising[port]);
+                let next = next_edge_flags(*rising);
                 write(
                     t + CCR,
                     (read(t + CCR)
                         & !(timer::CAPTURE_FIELD_MASK << (timer::CAPTURE_FIELD_BITS * ch)))
                         | (next << (timer::CAPTURE_FIELD_BITS * ch)),
                 );
-                self.rx[port].edge(at, self.rising[port], &mut emit);
-                self.rising[port] = !self.rising[port];
+                rx.edge(at, *rising, &mut emit);
+                *rising = !*rising;
             }
-            self.rx[port].advance(now[timer], emit);
+            rx.advance(now[timer as usize], emit);
         }
     }
 }
@@ -85,8 +90,11 @@ impl CapturedFrame {
         self.observed = true;
         if matches!(frame.trailer, Trailer::Ack | Trailer::NoAck) {
             // One hardware capture edge per line cannot delimit two valid frames.
-            debug_assert_eq!(self.len, 0);
-            self.bytes[..frame.bytes.len()].copy_from_slice(frame.bytes);
+            let Some(dest) = self.bytes.get_mut(..frame.bytes.len()) else {
+                self.len = 0;
+                return;
+            };
+            dest.copy_from_slice(frame.bytes);
             self.len = frame.bytes.len() as u8;
             self.flags = (u8::from(frame.trailer == Trailer::Ack) * capture::ACK)
                 | (u8::from(frame.early_start) * capture::EARLY_START);
@@ -112,7 +120,7 @@ impl NormalTx {
             Self::Discovery(_) => trace::DISCOVERY,
             Self::Probe(_) => trace::PROBE,
             Self::HostOperation => operation.trace_origin(),
-            Self::Idle => unreachable!(),
+            Self::Idle => trace::UNKNOWN_ORIGIN,
         }
     }
 }
@@ -124,7 +132,10 @@ fn poll_attempt(
     ms: u32,
     timing: &mut LinkTiming,
 ) {
-    let at = read(TIMERS[INPUTS[port].timer] + TC);
+    let Some(input) = INPUTS.get(port) else {
+        return;
+    };
+    let at = read(input.timer.base() + TC);
     let deadline = attempt.deadline();
     attempt.poll(at, may_start);
     if let Some(due) = deadline {
@@ -148,7 +159,7 @@ fn poll_started(
     for (port, entry) in sending.iter_mut().enumerate() {
         if let Some(attempt) = entry
             && attempt.deadline().is_some()
-            && !response[port].busy()
+            && response.get(port).is_some_and(|reply| !reply.busy())
         {
             poll_attempt(attempt, port, false, ms, timing);
         }
@@ -164,11 +175,11 @@ fn raw_attempt(
     let req = body
         .and_then(|body| Request::new(p as u8, body))
         .ok_or(raw::rejected::INVALID_BODY)?;
-    let input = INPUTS[p];
+    let input = INPUTS.get(p).ok_or(raw::rejected::INVALID_BODY)?;
     Attempt::new(
         &req,
         input.pin,
-        read(TIMERS[input.timer] + TC),
+        read(input.timer.base() + TC),
         Mode::Raw,
         errors,
         ms,
@@ -176,47 +187,82 @@ fn raw_attempt(
     .ok_or(raw::rejected::PIN_UNAVAILABLE)
 }
 
-pub async fn run(panel: &RefCell<Panel>) -> ! {
-    #[cfg_attr(not(feature = "ram-trial"), unsafe(link_section = ".bss.inventory"))]
-    static INVENTORY: static_cell::ConstStaticCell<Inventory> =
-        static_cell::ConstStaticCell::new(Inventory::new());
-    let inventory = INVENTORY.take();
-    #[unsafe(link_section = ".bss.address_moves")]
-    static MOVES: static_cell::ConstStaticCell<heapless::Deque<AddressMove, MOVE_QUEUE_CAPACITY>> =
-        static_cell::ConstStaticCell::new(heapless::Deque::new());
-    let moves = MOVES.take();
-    #[cfg_attr(not(feature = "ram-trial"), unsafe(link_section = ".bss.error_book"))]
-    static ERRORS: static_cell::ConstStaticCell<ErrorBook> =
-        static_cell::ConstStaticCell::new(ErrorBook::EMPTY);
-    let errors = ERRORS.take();
-    #[unsafe(link_section = ".bss.traffic")]
-    static TRAFFIC: static_cell::ConstStaticCell<diagnostics::traffic::Traffic> =
-        static_cell::ConstStaticCell::new(diagnostics::traffic::Traffic::EMPTY);
-    let traffic = TRAFFIC.take();
-    #[unsafe(link_section = ".bss.normal_reads")]
-    static READS: static_cell::ConstStaticCell<[NormalOperation; PORT_COUNT]> =
-        static_cell::ConstStaticCell::new([const { NormalOperation::EMPTY }; PORT_COUNT]);
-    let reads = READS.take();
+pub(crate) struct BootResources {
+    inventory: &'static mut Inventory,
+    moves: &'static mut heapless::Deque<AddressMove, MOVE_QUEUE_CAPACITY>,
+    errors: &'static mut ErrorBook,
+    traffic: &'static mut diagnostics::traffic::Traffic,
+    reads: &'static mut [NormalOperation; PORT_COUNT],
+    received: &'static mut [CapturedFrame; PORT_COUNT],
+    out: &'static mut Output,
+    sending: &'static mut [Option<Attempt>; PORT_COUNT],
+}
+
+impl BootResources {
+    /// # Safety
+    /// Only the reset entry may call this, once, after initializing all RAM banks.
+    pub(crate) unsafe fn from_reset() -> Self {
+        use crate::reset_resource;
+        #[cfg_attr(not(feature = "ram-trial"), unsafe(link_section = ".bss.inventory"))]
+        static mut INVENTORY: Inventory = Inventory::new();
+        #[unsafe(link_section = ".bss.address_moves")]
+        static mut MOVES: heapless::Deque<AddressMove, MOVE_QUEUE_CAPACITY> =
+            heapless::Deque::new();
+        #[cfg_attr(not(feature = "ram-trial"), unsafe(link_section = ".bss.error_book"))]
+        static mut ERRORS: ErrorBook = ErrorBook::EMPTY;
+        #[unsafe(link_section = ".bss.traffic")]
+        static mut TRAFFIC: diagnostics::traffic::Traffic = diagnostics::traffic::Traffic::EMPTY;
+        #[unsafe(link_section = ".bss.normal_reads")]
+        static mut READS: [NormalOperation; PORT_COUNT] =
+            [const { NormalOperation::EMPTY }; PORT_COUNT];
+        static mut RECEIVED: [CapturedFrame; PORT_COUNT] =
+            [const { CapturedFrame::EMPTY }; PORT_COUNT];
+        #[unsafe(link_section = ".bss.uart_output")]
+        static mut OUTPUT: Output = Output::EMPTY;
+        #[unsafe(link_section = ".low_bss")]
+        static mut SENDERS: MaybeUninit<[Option<Attempt>; PORT_COUNT]> = MaybeUninit::uninit();
+
+        // These statics have no other access path. Do not assume None is all-zero.
+        unsafe {
+            Self {
+                inventory: reset_resource(&raw mut INVENTORY),
+                moves: reset_resource(&raw mut MOVES),
+                errors: reset_resource(&raw mut ERRORS),
+                traffic: reset_resource(&raw mut TRAFFIC),
+                reads: reset_resource(&raw mut READS),
+                received: reset_resource(&raw mut RECEIVED),
+                out: reset_resource(&raw mut OUTPUT),
+                sending: reset_resource(&raw mut SENDERS).write([const { None }; PORT_COUNT]),
+            }
+        }
+    }
+}
+
+pub(crate) async fn run(resources: BootResources) -> ! {
+    let BootResources {
+        inventory,
+        moves,
+        errors,
+        traffic,
+        reads,
+        received,
+        out,
+        sending,
+    } = resources;
+    let mut panel = Panel::init();
+    super::super::baud::set_divisor(super::super::baud::DEFAULT_DIVISOR);
     let mut read_mask = 0u8;
     let mut uart = super::super::UartRx::default();
     let mut stuck = [false; PORT_COUNT];
-    inventory.set_reporting(panel.borrow().reporting_at_boot(), 0);
+    inventory.set_reporting(panel.reporting_at_boot(), 0);
     let mut bus = Receivers::start();
-    static RECEIVED: static_cell::ConstStaticCell<[CapturedFrame; PORT_COUNT]> =
-        static_cell::ConstStaticCell::new([const { CapturedFrame::EMPTY }; PORT_COUNT]);
-    let received = RECEIVED.take();
     let mut decoder = tpck::Decoder::default();
-    let out = Output::take();
     let mut baud = Acquisition::default();
     let mut mode = tpck::mode::Selection::NORMAL;
     let mut trace_mask = 0u8;
     let mut reboot = false;
     let mut occupied = [false; PORT_COUNT];
     let mut owner = [NormalTx::Idle; PORT_COUNT];
-    #[unsafe(link_section = ".low_bss")]
-    static SENDERS: static_cell::StaticCell<[Option<Attempt>; PORT_COUNT]> =
-        static_cell::StaticCell::new();
-    let sending = SENDERS.init_with(|| core::array::from_fn(|_| None));
     let mut response: [LinkResponse; PORT_COUNT] =
         core::array::from_fn(|_| LinkResponse::default());
     let mut response_pin: [Option<LineDriver>; PORT_COUNT] = core::array::from_fn(|_| None);
@@ -232,7 +278,11 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
         let time = uptime.sample(us);
         let seconds = time.seconds;
         let now = TIMERS.map(|t| read(t + TC));
-        bus.poll(now, |p, frame| received[p].save(frame));
+        bus.poll(now, |p, frame| {
+            if let Some(slot) = received.get_mut(p) {
+                slot.save(frame);
+            }
+        });
         poll_started(sending, &response, time.millis, &mut timing);
         if !raw && !reboot && last_service != Some(seconds) {
             last_service = Some(seconds);
@@ -252,12 +302,16 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
             if !core::mem::take(&mut frame.observed) {
                 continue;
             }
-            panel.borrow_mut().observe(p);
+            panel.observe(p);
             let len = usize::from(core::mem::take(&mut frame.len));
             if len == 0 {
                 continue;
             }
-            let body = &frame.bytes[..len];
+            let Some(body) = frame.bytes.get(..len) else {
+                traffic.invalid(p);
+                errors.line(p, LineError::BadEnd, time.millis);
+                continue;
+            };
             let local_echo = sending[p]
                 .as_ref()
                 .is_some_and(Attempt::owns_received_frame);
@@ -292,8 +346,7 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
                             if !out.can_receive() {
                                 return false;
                             }
-                            out.enqueue(Kind::Control, tpck::TRPC, part.payload());
-                            true
+                            out.enqueue(Kind::Control, tpck::TRPC, part.payload())
                         })
                     {
                         errors.line(p, LineError::NativeReadDrop, time.millis);
@@ -335,7 +388,7 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
                     capture::invalid::CRC => LineError::Crc,
                     capture::invalid::CRC_DELIMITER => LineError::CrcDelimiter,
                     capture::invalid::BAD_END => LineError::BadEnd,
-                    _ => unreachable!(),
+                    _ => LineError::BadEnd,
                 };
                 errors.line(p, code, time.millis);
                 let [lo, hi] = fault.bits.to_le_bytes();
@@ -366,7 +419,7 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
             } else {
                 stuck[p] = false;
             }
-            let counter = TIMERS[INPUTS[p].timer] + TC;
+            let counter = INPUTS[p].timer.base() + TC;
             let t = read(counter);
             let may_start =
                 raw || inventory.line(p).may_start(t, bus.rx[p].idle()) && !bus.rx[p].recovering();
@@ -569,7 +622,9 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
                 );
             }
         }
-        timing.end_lines(crate::board::panel::now());
+        let after_lines = crate::board::panel::now();
+        timing.end_lines(after_lines);
+        panel.poll_at(after_lines);
         if out.can_receive()
             && let Some(moved) = moves.pop_front()
         {
@@ -706,7 +761,7 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
                                                 trace_mask = 0;
                                                 inventory.reset();
                                                 last_service = None;
-                                                panel.borrow_mut().reset_sequence();
+                                                panel.reset_sequence();
                                             }
                                             // A newly attached Raw host is passive until it opts in.
                                             ack_mask = 0;
@@ -757,9 +812,13 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
                                                 },
                                             ) =>
                                     {
-                                        reads[usize::from(*p)] = slot;
-                                        read_mask |= 1 << *p;
-                                        call.ok(call.body)
+                                        if let Some(read) = reads.get_mut(usize::from(*p)) {
+                                            *read = slot;
+                                            read_mask |= 1 << *p;
+                                            call.ok(call.body)
+                                        } else {
+                                            call.error(BridgeError::InvalidRequest)
+                                        }
                                     }
                                     Ok(_) => call.error(BridgeError::Busy),
                                 },
@@ -824,11 +883,9 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
                                         None => call.error(BridgeError::InvalidRequest),
                                     }
                                 }
-                                (method::PANEL, service::REQUEST, []) => {
-                                    call.ok(&panel.borrow().report())
-                                }
+                                (method::PANEL, service::REQUEST, []) => call.ok(&panel.report()),
                                 (method::LED_TEST, service::UPDATE, []) => {
-                                    panel.borrow_mut().start_test();
+                                    panel.start_test();
                                     call.ok(&[])
                                 }
                                 (
@@ -913,7 +970,7 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
         if !raw
             && !reboot
             && out.can_receive()
-            && let Some(notice) = panel.borrow_mut().take_notice()
+            && let Some(notice) = panel.take_notice()
         {
             out.enqueue(Kind::Control, tpck::TRPC, notice.report().payload());
         }
@@ -937,7 +994,11 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
             );
         }
         match out.pump(&mut uart, errors, time.millis) {
-            Some(Kind::Result(p)) => occupied[p as usize] = false,
+            Some(Kind::Result(p)) => {
+                if let Some(slot) = occupied.get_mut(usize::from(p)) {
+                    *slot = false;
+                }
+            }
             Some(Kind::Mode) => {
                 let header = mode.acknowledged();
                 out.set_header(header);
@@ -946,7 +1007,7 @@ pub async fn run(panel: &RefCell<Panel>) -> ! {
             Some(Kind::Reboot) => {
                 drop(response_pin);
                 drop(bus);
-                panel.borrow_mut().stop();
+                panel.stop();
                 super::super::enter_isp();
             }
             _ => {}

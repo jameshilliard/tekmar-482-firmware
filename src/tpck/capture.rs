@@ -39,14 +39,23 @@ impl PendingGap {
         self.ports != 0
     }
 
-    pub fn take(&mut self) -> Option<[u8; 2 + size_of::<u64>()]> {
+    pub fn peek(&self) -> Option<[u8; 2 + size_of::<u64>()]> {
         if !self.pending() {
             return None;
         }
         let mut body = [0; 2 + size_of::<u64>()];
         body[..2].copy_from_slice(&[GAP, self.ports]);
         body[2..].copy_from_slice(&self.count.to_le_bytes());
+        Some(body)
+    }
+
+    pub fn clear(&mut self) {
         *self = Self::EMPTY;
+    }
+
+    pub fn take(&mut self) -> Option<[u8; 2 + size_of::<u64>()]> {
+        let body = self.peek()?;
+        self.clear();
         Some(body)
     }
 }

@@ -8,6 +8,7 @@ const WORD_PAIR_MASK: u8 = 0b11;
 const ALL_TARGET_WORD_BYTES: u8 = 0x3f;
 const TARGET_WORD_LO_BYTES: u8 = 0x15;
 const OPTIONAL_MAX_WORD_BYTES: u8 = 0xc0;
+const SHORT_FLOOR_BYTES: usize = 3 * size_of::<u16>();
 use super::{Answer, BridgeError, block, block_byte, block_request, message, method, service};
 use crate::{
     tn4::tx::{Outcome, Request},
@@ -126,7 +127,7 @@ pub(super) struct Operation {
     mask: u8,
     index: usize,
     bytes: [u8; 8],
-    length: usize,
+    short_floor_block: bool,
     since: u32,
     step: Step,
 }
@@ -144,7 +145,7 @@ impl Operation {
         mask: 0,
         index: 0,
         bytes: [0; 8],
-        length: 0,
+        short_floor_block: false,
         since: 0,
         step: Step::Idle,
     };
@@ -228,7 +229,7 @@ impl Operation {
             mask,
             index,
             bytes: [0; 8],
-            length: 0,
+            short_floor_block: false,
             since: now,
             step: if valid {
                 Step::Read
@@ -262,6 +263,13 @@ impl Operation {
     pub(super) fn confirmed_write(&self) -> bool {
         matches!(self.step, Step::Done(v) if v < UNAVAILABLE_BYTE)
     }
+    fn update_width(&self) -> usize {
+        if self.short_floor_block {
+            SHORT_FLOOR_BYTES
+        } else {
+            self.setting.width()
+        }
+    }
     pub(super) fn take_frame(&mut self, port: u8) -> Option<Request> {
         let block = self.block;
         match self.step {
@@ -278,7 +286,7 @@ impl Operation {
             }
             Step::Write => {
                 self.step = Step::Writing;
-                let n = self.length;
+                let n = self.update_width();
                 const UPDATE_PREFIX: usize = 2 + size_of::<u16>(); // destination and block ID
                 let mut payload = [0; UPDATE_PREFIX + 8];
                 payload[..UPDATE_PREFIX].copy_from_slice(&[self.subnet, self.node, block, 0]);
@@ -371,14 +379,10 @@ impl Operation {
             return;
         }
         // The 483 layout allows floor controllers to omit the maximum word.
-        let width = if self.block == block::FLOOR_TARGETS
-            && values.len() == 6
-            && support & OPTIONAL_MAX_WORD_BYTES == 0
-        {
-            6
-        } else {
-            self.setting.width()
-        };
+        self.short_floor_block = self.block == block::FLOOR_TARGETS
+            && values.len() == SHORT_FLOOR_BYTES
+            && support & OPTIONAL_MAX_WORD_BYTES == 0;
+        let width = self.update_width();
         // Update carries positional bytes but no support mask. Refuse an
         // incomplete or extended layout rather than fabricating its siblings.
         if values.len() != width
@@ -389,7 +393,6 @@ impl Operation {
             return;
         }
         self.bytes[..width].copy_from_slice(values);
-        self.length = width;
         let bytes = write.to_le_bytes();
         let mask = self.mask & support;
         if word && (mask ^ (mask >> 1)) & TARGET_WORD_LO_BYTES != 0 {

@@ -1,10 +1,7 @@
 #![no_std]
 #![no_main]
 
-use board::panel::Panel;
-use core::{arch::global_asm, cell::RefCell, panic::PanicInfo, ptr};
-use embassy_time::Timer;
-use static_cell::StaticCell;
+use core::{arch::global_asm, panic::PanicInfo, ptr};
 
 global_asm!(include_str!("startup.S"), options(raw));
 mod runtime;
@@ -132,34 +129,29 @@ mod board {
     }
 }
 
-#[embassy_executor::task]
-async fn indicators(panel: &'static RefCell<Panel>) {
-    loop {
-        Timer::after_millis(board::panel::SAMPLE_MS).await;
-        panel.borrow_mut().poll();
-    }
+/// # Safety
+/// Reset must own this initialized static exclusively and pass it exactly once.
+unsafe fn reset_resource<T>(storage: *mut T) -> &'static mut T {
+    unsafe { &mut *storage }
 }
 
-#[embassy_executor::task]
-async fn gateway(panel: &'static RefCell<Panel>) {
-    board::probe::run(panel).await;
-}
-
+/// # Safety
+/// Called only by the reset vector after RAM initialization, with IRQ/FIQ masked.
 #[unsafe(no_mangle)]
-extern "C" fn firmware_main() -> ! {
-    static PANEL: StaticCell<RefCell<Panel>> = StaticCell::new();
+unsafe extern "C" fn firmware_main() -> ! {
+    static mut EXECUTOR: runtime::BootExecutor = runtime::BootExecutor::EMPTY;
     board::init();
-    let panel = PANEL.init_with(|| RefCell::new(Panel::init()));
-    runtime::run(|spawner| {
-        spawner.spawn(indicators(panel).unwrap());
-        board::baud::set_divisor(board::baud::DEFAULT_DIVISOR);
-        spawner.spawn(gateway(panel).unwrap());
-    })
+    // Reset transfers exclusive ownership; neither resource can be taken again
+    // by safe Rust. The large objects stay in their linker-assigned RAM banks.
+    unsafe { reset_resource(&raw mut EXECUTOR).start(board::probe::BootResources::from_reset()) }
 }
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
-    loop {
-        core::hint::spin_loop();
+    // Intentionally undefined: no image may link with a reachable Rust panic.
+    unsafe extern "C" {
+        #[link_name = "ERROR_tekmar_482_firmware_contains_a_reachable_panic"]
+        fn reachable_panic() -> !;
     }
+    unsafe { reachable_panic() }
 }

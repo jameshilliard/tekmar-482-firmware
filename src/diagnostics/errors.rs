@@ -53,11 +53,11 @@ pub enum HostError {
     TpckFraming,
     TpckResync,
     AddressNoticeDrop,
+    UartOutputDrop,
 }
 
 const LINE_KEYS: usize = LineError::NativeReadDrop as usize - LineError::Stuffing as usize + 1;
-const HOST_KEYS: usize =
-    HostError::AddressNoticeDrop as usize - HostError::UartOverrun as usize + 1;
+const HOST_KEYS: usize = HostError::UartOutputDrop as usize - HostError::UartOverrun as usize + 1;
 const SOURCES: usize = PORT_COUNT + 1;
 const KEYS: usize = PORT_COUNT * LINE_KEYS + HOST_KEYS;
 const _: () = assert!(HOST_KEYS <= LINE_KEYS && LINE_KEYS <= u32::BITS as usize);
@@ -74,6 +74,7 @@ pub struct ErrorBook {
     counts: [u64; KEYS],
     seen_ms: [u32; KEYS],
     dirty: [u32; SOURCES],
+    pending_sources: u8,
     cursor: ReportCursor,
     mask: u8,
 }
@@ -83,6 +84,7 @@ impl ErrorBook {
         counts: [0; KEYS],
         seen_ms: [0; KEYS],
         dirty: [0; SOURCES],
+        pending_sources: 0,
         cursor: ReportCursor::START,
         mask: 0,
     };
@@ -93,6 +95,7 @@ impl ErrorBook {
 
     pub fn set_mask(&mut self, mask: u8) {
         self.mask = mask;
+        self.pending_sources &= mask;
         for (i, dirty) in self.dirty.iter_mut().enumerate() {
             if mask & (1 << i) == 0 {
                 *dirty = 0;
@@ -100,38 +103,68 @@ impl ErrorBook {
         }
     }
 
-    fn observe(&mut self, source: usize, offset: usize, ms: u32) {
-        let i = source * LINE_KEYS + offset;
-        self.counts[i] = self.counts[i].saturating_add(1);
-        self.seen_ms[i] = ms;
+    fn observe(&mut self, source: usize, offset: usize, ms: u32, amount: u64) {
+        let Some(i) = source
+            .checked_mul(LINE_KEYS)
+            .and_then(|n| n.checked_add(offset))
+        else {
+            return;
+        };
+        let (Some(count), Some(seen_ms), Some(dirty)) = (
+            self.counts.get_mut(i),
+            self.seen_ms.get_mut(i),
+            self.dirty.get_mut(source),
+        ) else {
+            return;
+        };
+        *count = count.saturating_add(amount);
+        *seen_ms = ms;
         if self.mask & (1 << source) != 0 {
-            self.dirty[source] |= 1 << offset;
+            *dirty |= 1 << offset;
+            self.pending_sources |= 1 << source;
         }
     }
 
     pub fn line(&mut self, port: usize, code: LineError, ms: u32) {
-        self.observe(port, code as usize - LineError::Stuffing as usize, ms);
+        if port < PORT_COUNT {
+            self.observe(port, code as usize - LineError::Stuffing as usize, ms, 1);
+        }
     }
 
     pub fn host(&mut self, code: HostError, ms: u32) {
+        self.host_many(code, ms, 1);
+    }
+
+    pub fn host_many(&mut self, code: HostError, ms: u32, amount: u64) {
+        if amount == 0 {
+            return;
+        }
         self.observe(
             PORT_COUNT,
             code as usize - HostError::UartOverrun as usize,
             ms,
+            amount,
         );
     }
 
     pub fn count(&self, port: usize, code: LineError) -> u64 {
-        self.counts[port * LINE_KEYS + code as usize - LineError::Stuffing as usize]
+        if port >= PORT_COUNT {
+            return 0;
+        }
+        port.checked_mul(LINE_KEYS)
+            .and_then(|n| n.checked_add(code as usize - LineError::Stuffing as usize))
+            .and_then(|i| self.counts.get(i))
+            .copied()
+            .unwrap_or(0)
     }
 
-    fn encode(&self, source: usize, offset: usize) -> [u8; REPORT_BYTES] {
-        let i = source * LINE_KEYS + offset;
-        super::pack(&[
+    fn encode(&self, source: usize, offset: usize) -> Option<[u8; REPORT_BYTES]> {
+        let i = source.checked_mul(LINE_KEYS)?.checked_add(offset)?;
+        Some(super::pack(&[
             &[source as u8, first_code(source) + offset as u8],
-            &self.seen_ms[i].to_le_bytes(),
-            &self.counts[i].to_le_bytes(),
-        ])
+            &self.seen_ms.get(i)?.to_le_bytes(),
+            &self.counts.get(i)?.to_le_bytes(),
+        ]))
     }
 
     pub fn read(&self, source: u8, code: u8) -> Option<[u8; REPORT_BYTES]> {
@@ -142,19 +175,45 @@ impl ErrorBook {
             _ => return None,
         };
         let offset = usize::from(code.checked_sub(first_code(source))?);
-        (offset < keys).then(|| self.encode(source, offset))
+        (offset < keys)
+            .then(|| self.encode(source, offset))
+            .flatten()
     }
 
     pub fn next_report(&mut self) -> Option<[u8; REPORT_BYTES]> {
+        if self.pending_sources == 0 {
+            return None;
+        }
         let (source, offset) = self.cursor.select(&self.dirty, Some)?;
-        self.dirty[source] &= !(1 << offset);
-        Some(self.encode(source, offset))
+        let report = self.encode(source, offset)?;
+        let dirty = self.dirty.get_mut(source)?;
+        *dirty &= !(1 << offset);
+        if *dirty == 0 {
+            self.pending_sources &= !(1 << source);
+        }
+        Some(report)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_rejections_are_gateway_events_only_and_zero_is_not_an_event() {
+        let mut e = ErrorBook::EMPTY;
+        e.set_mask(ALL_SOURCES);
+        e.line(PORT_COUNT, LineError::Stuffing, 1);
+        e.host_many(HostError::UartOutputDrop, 2, 0);
+        assert!(e.next_report().is_none());
+        e.host_many(HostError::UartOutputDrop, 3, 7);
+        e.host(HostError::UartOutputDrop, 4);
+        let expected = [5, 0x88, 4, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(e.next_report(), Some(expected));
+        assert_eq!(e.read(GATEWAY, 0x88), Some(expected));
+        assert_eq!(e.count(PORT_COUNT, LineError::TxNoAck), 0);
+        assert!(e.next_report().is_none());
+    }
 
     #[test]
     fn disabled_history_coalescing_mask_saturation_and_fairness() {

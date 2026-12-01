@@ -3,7 +3,7 @@ use super::{
     Answer,
     broadcast::{Broadcasts, Value},
 };
-use crate::trpc::{Call, Reply, method, service};
+use crate::trpc::{BridgeError, Call, Reply, method, service};
 
 pub(super) const METHOD: u32 = method::SETPOINT_GROUP_ENABLE;
 const ACTUAL_ENABLE: u8 = 1 << 4;
@@ -31,7 +31,9 @@ impl Groups {
         let bit = 1 << i;
         if flags & ACTUAL_ENABLE != 0 {
             self.active |= bit;
-            self.seen[i] = now;
+            if let Some(seen) = self.seen.get_mut(i) {
+                *seen = now;
+            }
         } else {
             self.active &= !bit;
         }
@@ -40,8 +42,11 @@ impl Groups {
         }
     }
     fn value(&mut self, i: usize, now: u32) -> u8 {
+        let Some(&seen) = self.seen.get(i) else {
+            return 0;
+        };
         let bit = 1 << i;
-        if self.active & bit != 0 && now.wrapping_sub(self.seen[i]) >= ACTIVE_SECONDS {
+        if self.active & bit != 0 && now.wrapping_sub(seen) >= ACTIVE_SECONDS {
             self.active &= !bit;
             // Expiry is not a device confirming a stop.
             self.dirty &= !bit;
@@ -59,7 +64,9 @@ impl Groups {
                 if Self::index(*id).is_none() || *value > 1 {
                     return Answer::Reply(call.ok(&[*id, super::codes::UNAVAILABLE]));
                 }
-                queue.push(Value::Group(*id, *value), now);
+                if !queue.push(Value::Group(*id, *value), now) {
+                    return Answer::Reply(call.error(BridgeError::Busy));
+                }
                 // Do not publish a buffered pre-command observation as a new report.
                 self.dirty &= !(1 << (*id - 1));
                 Answer::Silent

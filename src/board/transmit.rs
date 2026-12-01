@@ -32,7 +32,7 @@ pub(super) struct LineDriver {
 
 impl LineDriver {
     pub(super) fn claim(port: u8, rx_pin: u32, errors: &mut ErrorBook, ms: u32) -> Option<Self> {
-        let pin = TX_PINS[usize::from(port)];
+        let pin = *TX_PINS.get(usize::from(port))?;
         let tx = 1 << pin;
         let rx = 1 << rx_pin;
         if read(FIO) & tx != 0

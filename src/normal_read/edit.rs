@@ -83,16 +83,22 @@ impl BlockEdit {
             || query.selector_mask != mask
             || (mask != 0
                 && (support & 1 == 0
-                    || before[0] & mask != query.selector
-                    || proposed[0] & mask != query.selector))
-            || (block == 0x0f && (proposed[5] != 0 || before.get(5).copied().unwrap_or(0) != 0))
-            || (block == 0x5a && proposed[1..] != [0, 0])
+                    || before
+                        .first()
+                        .is_none_or(|value| value & mask != query.selector)
+                    || proposed
+                        .first()
+                        .is_none_or(|value| value & mask != query.selector)))
+            || (block == 0x0f
+                && (proposed.get(5).copied() != Some(0)
+                    || before.get(5).copied().unwrap_or(0) != 0))
+            || (block == 0x5a && proposed.get(1..).is_none_or(|rest| rest != [0, 0]))
             || before
                 .iter()
                 .zip(proposed)
                 .enumerate()
                 .any(|(i, (a, b))| a != b && support & (1 << i) == 0)
-            || before == &proposed[..before.len()]
+            || proposed.get(..before.len()) == Some(before)
         {
             return None;
         }
@@ -127,8 +133,11 @@ impl BlockEdit {
                 payload[1] = self.node;
                 payload[2..TARGET_PREFIX].copy_from_slice(&self.query.block);
                 let end = TARGET_PREFIX + self.proposed.len();
-                payload[TARGET_PREFIX..end].copy_from_slice(&self.proposed);
-                Request::gateway(port, message::BLOCK_UPDATE, &payload[..end])
+                let payload = payload.get_mut(..end)?;
+                payload
+                    .get_mut(TARGET_PREFIX..)?
+                    .copy_from_slice(&self.proposed);
+                Request::gateway(port, message::BLOCK_UPDATE, payload)
             }
             _ => None,
         }
@@ -160,8 +169,13 @@ impl BlockEdit {
         if matches!(self.phase, Phase::Listening | Phase::Write)
             && self.query.matching_bit(body).is_some()
         {
-            let report = &body[HEADER_BYTES + 2..]; // after block ID
-            self.phase = if report[0] == self.support && report[1..] == self.before[..] {
+            let Some((support, fields)) =
+                body.get(HEADER_BYTES + 2..).and_then(|s| s.split_first())
+            else {
+                self.phase = Phase::Done(End::Changed);
+                return;
+            };
+            self.phase = if *support == self.support && fields == &self.before[..] {
                 Phase::Write
             } else {
                 Phase::Done(End::Changed)

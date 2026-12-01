@@ -79,8 +79,13 @@ impl Reads {
         waiting: None,
     };
     pub(super) fn forget(&mut self, node: usize) {
-        self.pending[node] = 0;
-        self.next_block[node] = 0;
+        let (Some(pending), Some(next_block)) =
+            (self.pending.get_mut(node), self.next_block.get_mut(node))
+        else {
+            return;
+        };
+        *pending = 0;
+        *next_block = 0;
         self.nodes &= !(1 << node);
         self.mode_changes &= !(1 << node);
         if self
@@ -100,22 +105,30 @@ impl Reads {
         }
     }
     pub(super) fn discard(&mut self, node: usize, id: u8) {
+        let Some(pending) = self.pending.get_mut(node) else {
+            return;
+        };
         if id == block::HEATING_SETUP {
             self.mode_changes &= !(1 << node);
         }
-        self.pending[node] &= !mask(id);
-        if self.pending[node] == 0 {
+        *pending &= !mask(id);
+        if *pending == 0 {
             self.nodes &= !(1 << node);
         }
     }
     pub(super) fn queue(&mut self, node: usize, block: u8) {
         let bit = mask(block);
-        if bit != 0 {
-            self.pending[node] |= bit;
+        if bit != 0
+            && let Some(pending) = self.pending.get_mut(node)
+        {
+            *pending |= bit;
             self.nodes |= 1 << node;
         }
     }
     pub(super) fn mode_changed(&mut self, node: usize) {
+        if node >= NODES {
+            return;
+        }
         self.queue(node, block::HEATING_SETUP);
         self.mode_changes |= 1 << node;
     }
@@ -134,14 +147,29 @@ impl Reads {
         let urgent = self.mode_changes != 0 && !self.last_urgent;
         let (node, id) = if urgent {
             let n = next_bit(self.mode_changes, u32::from(self.mode_cursor)) as usize;
+            if n >= NODES {
+                self.mode_changes = 0;
+                return None;
+            }
             self.mode_cursor = ((n + 1) % NODES) as u8;
             (n, block::HEATING_SETUP)
         } else {
             let n = next_bit(self.nodes, self.cursor) as usize;
+            let (Some(pending), Some(next_block)) = (self.pending.get(n), self.next_block.get(n))
+            else {
+                self.nodes = 0;
+                return None;
+            };
             self.cursor = ((n + 1) % NODES) as u32;
-            let i = next_bit(u32::from(self.pending[n]), u32::from(self.next_block[n])) as usize;
-            self.next_block[n] = ((i + 1) % READS.len()) as u8;
-            (n, READS[i])
+            let i = next_bit(u32::from(*pending), u32::from(*next_block)) as usize;
+            let Some(&id) = READS.get(i) else {
+                self.forget(n);
+                return None;
+            };
+            if let Some(next_block) = self.next_block.get_mut(n) {
+                *next_block = ((i + 1) % READS.len()) as u8;
+            }
+            (n, id)
         };
         self.last_urgent = urgent;
         self.discard(node, id);
@@ -157,16 +185,19 @@ impl Reads {
 
 impl Inventory {
     pub fn has_reads(&self, port: usize) -> bool {
-        let reads = &self.ports[port].reads;
-        reads.nodes != 0 || reads.waiting.is_some()
+        self.ports
+            .get(port)
+            .is_some_and(|port| port.reads.nodes != 0 || port.reads.waiting.is_some())
     }
     pub fn next_probe(&mut self, p: usize, time: Sample) -> Option<BlockProbe> {
-        let port = &mut self.ports[p];
+        let port = self.ports.get_mut(p)?;
         if port.job.active() || self.broadcasts.pending(p) {
             return None;
         }
         while let Some((key, urgent)) = port.reads.take(time.millis) {
-            let row = &port.devices[usize::from(key.node)];
+            let Some(row) = port.devices.get(usize::from(key.node)) else {
+                continue;
+            };
             if row.present(time.seconds) && row.needs_probe(key.block) {
                 port.reads.waiting = Some((key, time.millis));
                 return Some(BlockProbe {
@@ -183,15 +214,20 @@ impl Inventory {
 
     /// A queued, not-yet-driven read must not migrate to a replacement device.
     pub fn probe_current(&self, probe: BlockProbe, now: u32) -> bool {
-        let port = &self.ports[usize::from(probe.port)];
-        let row = &port.devices[usize::from(probe.key.node)];
+        let Some(port) = self.ports.get(usize::from(probe.port)) else {
+            return false;
+        };
+        let Some(row) = port.devices.get(usize::from(probe.key.node)) else {
+            return false;
+        };
         row.present(now)
             && row.incarnation == probe.incarnation
             && row.needs_probe(probe.key.block)
             && port.reads.waiting.is_some_and(|(k, _)| k == probe.key)
     }
     pub fn probe_sent(&mut self, probe: BlockProbe, millis: u32) {
-        if let Some((k, since)) = &mut self.ports[usize::from(probe.port)].reads.waiting
+        if let Some(port) = self.ports.get_mut(usize::from(probe.port))
+            && let Some((k, since)) = &mut port.reads.waiting
             && *k == probe.key
         {
             *since = millis;
@@ -199,7 +235,10 @@ impl Inventory {
     }
     pub fn defer_probe(&mut self, probe: BlockProbe, now: u32) {
         let needed = self.probe_current(probe, now);
-        let reads = &mut self.ports[usize::from(probe.port)].reads;
+        let Some(port) = self.ports.get_mut(usize::from(probe.port)) else {
+            return;
+        };
+        let reads = &mut port.reads;
         let node = usize::from(probe.key.node);
         reads.reported(node, probe.key.block);
         if needed && probe.urgent {

@@ -1,6 +1,6 @@
 //! Bounded binary UART records. Only an unstarted record may be displaced.
 use super::{lpc2146::uart0, write};
-use tekmar_482_firmware::diagnostics::errors::{ErrorBook, LineError};
+use tekmar_482_firmware::diagnostics::errors::{ErrorBook, HostError, LineError};
 use tekmar_482_firmware::tn4::{MAX_BYTES, PORT_COUNT};
 use tekmar_482_firmware::tpck;
 use tekmar_482_firmware::trpc::MAX_REPLY_BYTES;
@@ -37,8 +37,7 @@ pub(super) enum Kind {
 }
 
 struct Record {
-    payload: [u8; RECORD_PAYLOAD_BYTES],
-    len: u8,
+    payload: heapless::Vec<u8, RECORD_PAYLOAD_BYTES, u8>,
     ty: u8,
     kind: Kind,
 }
@@ -53,42 +52,37 @@ pub(super) struct Output {
     raw_gap: tpck::capture::PendingGap,
     encoder: tpck::Encoder,
     diagnostic: bool,
+    rejected: u64,
 }
 
 impl Output {
-    pub(super) fn take() -> &'static mut Self {
-        // Auxiliary SRAM is CPU-accessible; keep the stack and link drivers in local SRAM.
-        #[unsafe(link_section = ".bss.uart_output")]
-        static QUEUE: static_cell::ConstStaticCell<Output> =
-            static_cell::ConstStaticCell::new(Output {
-                records: [const {
-                    Record {
-                        payload: [0; RECORD_PAYLOAD_BYTES],
-                        len: 0,
-                        ty: 0,
-                        kind: Kind::Rx(0),
-                    }
-                }; RECORD_SLOTS],
-                order: [0; RECORD_SLOTS],
-                used: 0,
-                len: 0,
-                traces: 0,
-                gap: tpck::capture::PendingGap::EMPTY,
-                raw_gap: tpck::capture::PendingGap::EMPTY,
-                encoder: tpck::Encoder::EMPTY,
-                diagnostic: false,
-            });
-        QUEUE.take()
-    }
+    pub(super) const EMPTY: Self = Self {
+        records: [const {
+            Record {
+                payload: heapless::Vec::new(),
+                ty: 0,
+                kind: Kind::Rx(0),
+            }
+        }; RECORD_SLOTS],
+        order: [0; RECORD_SLOTS],
+        used: 0,
+        len: 0,
+        traces: 0,
+        gap: tpck::capture::PendingGap::EMPTY,
+        raw_gap: tpck::capture::PendingGap::EMPTY,
+        encoder: tpck::Encoder::EMPTY,
+        diagnostic: false,
+        rejected: 0,
+    };
     pub(super) fn can_report(&self) -> bool {
-        self.len - self.traces < REPORT_WATERMARK
+        self.len.saturating_sub(self.traces) < REPORT_WATERMARK
     }
     pub(super) fn can_receive(&self) -> bool {
-        self.len - self.traces < COMMAND_WATERMARK
+        self.len.saturating_sub(self.traces) < COMMAND_WATERMARK
     }
     pub(super) fn can_dispatch(&self) -> bool {
         // A UART boundary may also have to enqueue an older trace loss marker.
-        self.len - self.traces
+        self.len.saturating_sub(self.traces)
             + usize::from(self.gap.pending())
             + usize::from(self.raw_gap.pending())
             < COMMAND_WATERMARK
@@ -122,47 +116,52 @@ impl Output {
             self.gap.lost(p);
             return;
         }
-        self.observation(
+        if !self.observation(
             Kind::Trace,
             tpck::NORMAL_TRACE,
             tpck::capture::prefix(event, p as u8, ms),
             parts,
-        );
+        ) {
+            errors.line(p, LineError::TraceDrop, ms);
+            self.gap.lost(p);
+        }
     }
     pub(super) fn flush_trace_gap(&mut self, boundary: bool) {
         if (self.traces < TRACE_SLOTS || boundary)
-            && let Some(data) = self.gap.take()
+            && let Some(data) = self.gap.peek()
         {
             let kind = if self.traces < TRACE_SLOTS {
                 Kind::Trace
             } else {
                 Kind::Fence
             };
-            self.enqueue(kind, tpck::NORMAL_TRACE, &data);
+            if self.enqueue(kind, tpck::NORMAL_TRACE, &data) {
+                self.gap.clear();
+            }
         }
     }
     pub(super) fn flush_raw_gap(&mut self, boundary: bool) {
         // Leave room for a capture after the marker, even under steady overload.
-        if (boundary || self.len - self.traces + 1 < RX_WATERMARK)
-            && let Some(data) = self.raw_gap.take()
+        if (boundary || self.len.saturating_sub(self.traces) + 1 < RX_WATERMARK)
+            && let Some(data) = self.raw_gap.peek()
+            && self.enqueue(Kind::Fence, tpck::TN4, &data)
         {
-            self.enqueue(Kind::Fence, tpck::TN4, &data);
+            self.raw_gap.clear();
         }
     }
-    fn remove(&mut self, pos: usize) -> Kind {
-        let slot = self.order[pos];
+    fn pop_front(&mut self) -> Option<Kind> {
+        let order = self.order.get_mut(..self.len)?;
+        let &slot = order.first()?;
+        let kind = self.records.get(usize::from(slot))?.kind;
+        order.rotate_left(1);
         self.used &= !(1 << slot);
         self.len -= 1;
-        for i in pos..self.len {
-            self.order.swap(i, i + 1);
-        }
-        let kind = self.records[usize::from(slot)].kind;
         if kind == Kind::Trace {
-            self.traces -= 1;
+            self.traces = self.traces.saturating_sub(1);
         } else if kind == Kind::Diagnostic {
             self.diagnostic = false;
         }
-        kind
+        Some(kind)
     }
     pub(super) fn capture(
         &mut self,
@@ -175,25 +174,30 @@ impl Output {
         let (event, port, code) = match kind {
             Kind::Rx(port) => (tpck::capture::NATIVE, port, LineError::RawValidDrop),
             Kind::Invalid(port) => (tpck::capture::INVALID, port, LineError::RawInvalidDrop),
-            _ => unreachable!(),
+            _ => return,
         };
         self.flush_raw_gap(false);
         // Never evict a retained observation: its position relative to a gap
         // matters. Reserve the last capture slot for a link-valid frame.
         let limit = RX_WATERMARK - usize::from(matches!(kind, Kind::Invalid(_)));
-        if self.len - self.traces >= limit || self.raw_gap.pending() {
+        if self.len.saturating_sub(self.traces) >= limit || self.raw_gap.pending() {
             errors.line(usize::from(port), code, ms);
             if extended {
                 self.raw_gap.lost(usize::from(port));
             }
             return;
         }
-        self.observation(
+        if !self.observation(
             kind,
             tpck::TN4,
             tpck::capture::prefix(event, port, ms),
             parts,
-        );
+        ) {
+            errors.line(usize::from(port), code, ms);
+            if extended {
+                self.raw_gap.lost(usize::from(port));
+            }
+        }
     }
     fn observation(
         &mut self,
@@ -201,29 +205,41 @@ impl Output {
         ty: u8,
         prefix: [u8; tpck::capture::PREFIX],
         [first, second]: [&[u8]; 2],
-    ) {
-        self.enqueue_parts(kind, ty, &[&prefix, first, second]);
+    ) -> bool {
+        self.enqueue_parts(kind, ty, &[&prefix, first, second])
     }
-    pub(super) fn enqueue(&mut self, kind: Kind, ty: u8, data: &[u8]) {
-        self.enqueue_parts(kind, ty, &[data]);
+    pub(super) fn enqueue(&mut self, kind: Kind, ty: u8, data: &[u8]) -> bool {
+        self.enqueue_parts(kind, ty, &[data])
     }
-    fn enqueue_parts(&mut self, kind: Kind, ty: u8, parts: &[&[u8]]) {
-        let first = usize::from(self.encoder.started());
+    fn enqueue_parts(&mut self, kind: Kind, ty: u8, parts: &[&[u8]]) -> bool {
+        let admitted = self.try_enqueue(kind, ty, parts).is_some();
+        if !admitted {
+            self.rejected = self.rejected.saturating_add(1);
+        }
+        admitted
+    }
+    fn try_enqueue(&mut self, kind: Kind, ty: u8, parts: &[&[u8]]) -> Option<()> {
+        let first = usize::from(self.encoder.started()).min(self.len);
+        let pending = self.order.get(first..self.len)?;
         let pos = if let Kind::Overlap(port) = kind {
-            self.order[first..self.len]
+            pending
                 .iter()
-                .position(|&s| self.records[usize::from(s)].kind == Kind::Result(port))
+                .position(|&s| {
+                    self.records
+                        .get(usize::from(s))
+                        .is_some_and(|r| r.kind == Kind::Result(port))
+                })
                 .map(|n| first + n)
         } else if kind == Kind::Control && (self.traces != 0 || self.diagnostic) {
             // Control may overtake pending diagnostics, but never a partial
             // frame, a trace configuration fence, or an older control record.
             Some(
-                self.order[first..self.len]
+                pending
                     .iter()
                     .rposition(|&s| {
                         !matches!(
-                            self.records[usize::from(s)].kind,
-                            Kind::Trace | Kind::Diagnostic
+                            self.records.get(usize::from(s)).map(|r| r.kind),
+                            Some(Kind::Trace | Kind::Diagnostic)
                         )
                     })
                     .map_or(first, |i| first + i + 1),
@@ -232,27 +248,26 @@ impl Output {
             None
         };
         let slot = (!self.used).trailing_zeros() as usize;
-        self.used |= 1 << slot;
-        let r = &mut self.records[slot];
+        let r = self.records.get_mut(slot)?;
+        let range = self.order.get_mut(pos.unwrap_or(self.len)..=self.len)?;
+        r.payload.clear();
+        for part in parts {
+            r.payload.extend_from_slice(part).ok()?;
+        }
         r.kind = kind;
         r.ty = ty;
-        let mut tail = &mut r.payload[..];
-        for data in parts {
-            let (part, rest) = tail.split_at_mut(data.len());
-            part.copy_from_slice(data);
-            tail = rest;
+        let mut insert = slot as u8;
+        for entry in range {
+            core::mem::swap(entry, &mut insert);
         }
-        r.len = (RECORD_PAYLOAD_BYTES - tail.len()) as u8;
-        self.order[self.len] = slot as u8;
-        for i in (pos.unwrap_or(self.len)..self.len).rev() {
-            self.order.swap(i, i + 1);
-        }
+        self.used |= 1 << slot;
         self.len += 1;
         if kind == Kind::Trace {
             self.traces += 1;
         } else if kind == Kind::Diagnostic {
             self.diagnostic = true;
         }
+        Some(())
     }
     pub(super) fn pump(
         &mut self,
@@ -260,24 +275,25 @@ impl Output {
         errors: &mut ErrorBook,
         ms: u32,
     ) -> Option<Kind> {
+        if self.rejected != 0 {
+            errors.host_many(
+                HostError::UartOutputDrop,
+                ms,
+                core::mem::take(&mut self.rejected),
+            );
+        }
         if self.len == 0 {
             return None;
         }
-        let r = &self.records[usize::from(self.order[0])];
+        let r = self.records.get(usize::from(*self.order.first()?))?;
         if !self.encoder.finished() {
             if uart.status(errors, ms) & uart0::THRE == 0 {
                 return None;
             }
             self.encoder
-                .write(
-                    r.ty,
-                    &r.payload[..usize::from(r.len)],
-                    uart0::FIFO_BYTES,
-                    |byte| {
-                        write(uart0::DATA, u32::from(byte));
-                    },
-                )
-                .unwrap();
+                .write_queued(r.ty, &r.payload, uart0::FIFO_BYTES, |byte| {
+                    write(uart0::DATA, u32::from(byte));
+                });
         }
         if !self.encoder.finished() {
             return None;
@@ -288,6 +304,6 @@ impl Output {
             return None;
         }
         self.encoder.reset();
-        Some(self.remove(0))
+        self.pop_front()
     }
 }

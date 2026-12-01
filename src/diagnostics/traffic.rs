@@ -81,10 +81,10 @@ impl Traffic {
         usize::from(port.wrapping_mul(97) ^ subnet.rotate_left(3) ^ node.wrapping_mul(17))
     }
     fn index(&self, path: Path) -> Option<usize> {
-        let mut link = self.heads[Self::bucket(path)];
+        let mut link = *self.heads.get(Self::bucket(path))?;
         while link != 0 {
             let i = usize::from(link - 1);
-            let entry = &self.keys[i];
+            let entry = self.keys.get(i)?;
             if entry.path == path {
                 return Some(i);
             }
@@ -97,20 +97,24 @@ impl Traffic {
             i
         } else {
             let i = usize::from(self.used);
-            if i == CAPACITY {
+            if i >= CAPACITY {
                 return None;
             }
-            let head = &mut self.heads[Self::bucket(path)];
-            self.keys[i].path = path;
-            self.keys[i].next = *head;
+            let head = self.heads.get_mut(Self::bucket(path))?;
+            let entry = self.keys.get_mut(i)?;
+            entry.path = path;
+            entry.next = *head;
             self.used += 1;
             *head = self.used;
             i
         };
-        Some(&mut self.keys[i].counts)
+        Some(&mut self.keys.get_mut(i)?.counts)
     }
     pub fn received(&mut self, port: usize, body: &[u8]) {
-        let counts = &mut self.ports[port].counts;
+        let Some(slot) = self.ports.get_mut(port) else {
+            return;
+        };
+        let counts = &mut slot.counts;
         counts.rx = counts.rx.saturating_add(1);
         let path = header(body).map(|h| {
             [
@@ -121,22 +125,24 @@ impl Traffic {
         });
         if let Some(counts) = path.and_then(|p| self.entry(p)) {
             counts.rx = counts.rx.saturating_add(1);
-        } else {
-            let n = &mut self.ports[port].rx_untracked;
-            *n = n.saturating_add(1);
+        } else if let Some(slot) = self.ports.get_mut(port) {
+            slot.rx_untracked = slot.rx_untracked.saturating_add(1);
         }
     }
     pub fn invalid(&mut self, port: usize) {
-        let n = &mut self.ports[port].invalid;
-        *n = n.saturating_add(1);
+        if let Some(slot) = self.ports.get_mut(port) {
+            slot.invalid = slot.invalid.saturating_add(1);
+        }
     }
     pub fn transmitted(&mut self, port: usize, body: &[u8], outcome: Outcome) {
-        self.ports[port].counts.tx(outcome);
+        let Some(slot) = self.ports.get_mut(port) else {
+            return;
+        };
+        slot.counts.tx(outcome);
         if let Some(counts) = destination(body).and_then(|[s, n]| self.entry([port as u8, s, n])) {
             counts.tx(outcome);
-        } else {
-            let n = &mut self.ports[port].tx_unattributed;
-            *n = n.saturating_add(1);
+        } else if let Some(slot) = self.ports.get_mut(port) {
+            slot.tx_unattributed = slot.tx_unattributed.saturating_add(1);
         }
     }
 
@@ -147,7 +153,9 @@ impl Traffic {
                 &self.used.to_le_bytes(),
             ])),
             [p @ 0..=LAST_PORT] => {
-                let port = &self.ports[usize::from(*p)];
+                let Some(port) = self.ports.get(usize::from(*p)) else {
+                    return call.error(BridgeError::InvalidRequest);
+                };
                 call.ok(&pack::<57>(&[
                     &[*p],
                     &port.counts.wire(),
@@ -161,13 +169,15 @@ impl Traffic {
                 if index >= self.used {
                     return call.error(BridgeError::InvalidRequest);
                 }
-                let e = &self.keys[usize::from(index)];
+                let Some(e) = self.keys.get(usize::from(index)) else {
+                    return call.error(BridgeError::InvalidRequest);
+                };
                 call.ok(&pack::<37>(&[call.body, &e.path, &e.counts.wire()]))
             }
             &[port @ 0..=LAST_PORT, subnet, node @ 0..=NODE_MASK] => {
                 let counts = self
                     .index([port, subnet, node])
-                    .map(|i| self.keys[i].counts);
+                    .and_then(|i| self.keys.get(i).map(|e| e.counts));
                 call.ok(&pack::<36>(&[
                     call.body,
                     &[u8::from(counts.is_some())],

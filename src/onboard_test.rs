@@ -6,6 +6,43 @@ const HELD_TIMEOUT_US: u32 = 300_000_000;
 const FINISH_LOCKOUT_US: u32 = 3_000_000;
 const DIP_SAMPLE_US: u32 = 1_000_000;
 const HELD_BLINK_US: u32 = 500_000;
+const INPUT_SAMPLE_US: u32 = 20_000;
+
+/// Two successive physical samples must agree. A delayed pass is one sample.
+pub struct PanelInputs {
+    sampled: u32,
+    previous: u8,
+    stable: u8,
+}
+
+impl PanelInputs {
+    pub fn new(now: u32, boot: u8) -> Self {
+        Self {
+            sampled: now,
+            previous: boot,
+            stable: boot,
+        }
+    }
+
+    pub fn stable(&self) -> u8 {
+        self.stable
+    }
+
+    /// Returns changed bits on every sampling turn, even if no input changed.
+    pub fn sample(&mut self, now: u32, read: impl FnOnce() -> u8) -> Option<u8> {
+        if now.wrapping_sub(self.sampled) < INPUT_SAMPLE_US {
+            return None;
+        }
+        self.sampled = now;
+        let bits = read();
+        let old = self.stable;
+        if bits == self.previous {
+            self.stable = bits;
+        }
+        self.previous = bits;
+        Some(old ^ self.stable)
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 enum Stage {
@@ -35,6 +72,26 @@ impl Notice {
             Self::Version(v) => Reply::report(self.method(), &v.word()),
             Self::ReportingDip(on) => Reply::report(self.method(), &[u8::from(on)]),
         }
+    }
+}
+
+/// Latest value of each of the three panel methods, newest at the front.
+#[derive(Default)]
+pub struct PanelNotices([Option<Notice>; 3]);
+
+impl PanelNotices {
+    pub fn publish(&mut self, notice: Notice) {
+        let mut carry = Some(notice);
+        for slot in &mut self.0 {
+            core::mem::swap(slot, &mut carry);
+            if carry.is_none_or(|prior| prior.method() == notice.method()) {
+                break;
+            }
+        }
+    }
+
+    pub fn pop_oldest(&mut self) -> Option<Notice> {
+        self.0.iter_mut().rev().find_map(Option::take)
     }
 }
 
@@ -96,6 +153,40 @@ mod tests {
     use super::*;
     use GatewayVersion::{Firmware, Protocol};
     use Notice::{ReportingDip, Version};
+
+    #[test]
+    fn late_or_wrapped_polls_do_not_invent_debounce_samples() {
+        let start = u32::MAX - 9_999;
+        let mut inputs = PanelInputs::new(start, 0);
+        let late = start.wrapping_add(5 * INPUT_SAMPLE_US);
+        assert_eq!(
+            inputs.sample(start.wrapping_add(INPUT_SAMPLE_US - 1), || unreachable!()),
+            None
+        );
+        assert_eq!(inputs.sample(late, || 2), Some(0));
+        assert_eq!(inputs.sample(late, || unreachable!()), None);
+        assert_eq!(inputs.sample(late + INPUT_SAMPLE_US, || 2), Some(2));
+        assert_eq!(inputs.stable(), 2);
+    }
+
+    #[test]
+    fn notices_preserve_oldest_first_order_when_full_and_republished() {
+        let mut q = PanelNotices::default();
+        for n in [
+            Version(Firmware),
+            ReportingDip(false),
+            Version(Protocol),
+            ReportingDip(true),
+        ] {
+            q.publish(n);
+        }
+        assert_eq!(q.pop_oldest(), Some(Version(Firmware)));
+        q.publish(Version(Firmware));
+        assert_eq!(q.pop_oldest(), Some(Version(Protocol)));
+        assert_eq!(q.pop_oldest(), Some(ReportingDip(true)));
+        assert_eq!(q.pop_oldest(), Some(Version(Firmware)));
+        assert_eq!(q.pop_oldest(), None);
+    }
 
     fn step(test: &mut OnboardTest, us: u32, press: bool, dip: bool, expect: &[Notice]) {
         let mut next = expect.iter();

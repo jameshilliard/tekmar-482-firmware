@@ -2,14 +2,16 @@ ELF := target/thumbv4t-none-eabi/release/tekmar-482-firmware
 RAM_ELF := target/ram-trial/thumbv4t-none-eabi/release/tekmar-482-firmware
 OBJCOPY ?= arm-none-eabi-objcopy
 
-.PHONY: image ram-trial check check-ram
-image:
-	RUSTC_BOOTSTRAP=1 cargo firmware
+.PHONY: image ram-trial panic-proof check check-ram
+image: panic-proof
 	$(OBJCOPY) -O binary $(ELF) $(ELF).bin
 	python3 tools/check_image.py $(ELF).bin
 	$(OBJCOPY) -I binary -O ihex $(ELF).bin $(ELF).hex
 	$(OBJCOPY) -I ihex -O binary $(ELF).hex $(ELF).roundtrip
 	cmp $(ELF).bin $(ELF).roundtrip
+
+panic-proof:
+	RUSTC_BOOTSTRAP=1 cargo firmware
 
 ram-trial:
 	RUSTC_BOOTSTRAP=1 cargo firmware --features ram-trial --target-dir target/ram-trial

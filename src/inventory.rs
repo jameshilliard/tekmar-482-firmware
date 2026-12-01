@@ -255,8 +255,9 @@ impl Inventory {
             // The header names the writer; the setting belongs to the payload's destination.
             if let [dest_subnet, dest_node, block::HEATING_SETUP, 0, _, ..] = data
                 && let Some(i) = bus.mode_target(*dest_subnet, *dest_node, now)
+                && let Some(row) = bus.devices.get_mut(i)
             {
-                bus.devices[i].invalidate_mode();
+                row.invalidate_mode();
                 bus.reads.mode_changed(i);
             }
             return None;
@@ -271,7 +272,7 @@ impl Inventory {
             return None;
         }
         if message == message::OUTDOOR_TEMPERATURE_REQUEST && data.is_empty() {
-            self.broadcasts.push(
+            let _ = self.broadcasts.push(
                 broadcast::Value::RequestedOutdoor(self.outdoor.value()),
                 now,
             );
@@ -342,19 +343,20 @@ impl Inventory {
                 new: address,
             };
             self.mode_reads.forget(moved.old);
-            self.mode_reads.forget(bus.devices[node].address);
+            let replaced_address = bus.devices.get(node)?.address;
+            self.mode_reads.forget(replaced_address);
             let previous_source = air::Source {
                 node: old as u8,
                 ..source
             };
             self.air_groups
                 .retain(|s| s != previous_source && s != source);
-            if bus.job.active() && [moved.old, bus.devices[node].address].contains(&bus.job.address)
-            {
+            if bus.job.active() && [moved.old, replaced_address].contains(&bus.job.address) {
                 bus.job.fail();
             }
             if old != node {
-                bus.devices[node] = core::mem::take(&mut bus.devices[old]);
+                let previous = core::mem::take(bus.devices.get_mut(old)?);
+                *bus.devices.get_mut(node)? = previous;
             }
             bus.reads.forget(old);
             bus.reads.forget(node);
@@ -458,7 +460,9 @@ impl Inventory {
             bus.reads.reported(node, *id);
         }
         let setpoint_running = message == message::SETPOINT_STATUS
-            && data[1] & codes::setpoint::STATUS_MODE_MASK == codes::setpoint::STATUS_RUNNING;
+            && data.get(1).is_some_and(|mode| {
+                mode & codes::setpoint::STATUS_MODE_MASK == codes::setpoint::STATUS_RUNNING
+            });
         if setpoint_running || message == message::BLOCK_REPORT && setpoint_configuration(data) {
             row.live.mark_setpoint_device();
             row.invalidate_mode();
@@ -615,7 +619,7 @@ impl Inventory {
     }
 
     pub fn has_command(&self, p: usize) -> bool {
-        self.ports[p].job.active()
+        self.ports.get(p).is_some_and(|port| port.job.active())
     }
     pub fn has_mode_requests(&self) -> bool {
         self.mode_reads.pending()
@@ -624,18 +628,25 @@ impl Inventory {
         self.mode_reads.next()
     }
     pub fn begin_native_mode_edit(&mut self, p: usize, subnet: u8, node: u8, now: u32) -> bool {
-        let bus = &mut self.ports[p];
+        let Some(bus) = self.ports.get_mut(p) else {
+            return false;
+        };
         if let Some(i) = bus.mode_target(subnet, node, now) {
-            if bus.job.changing_mode(bus.devices[i].address) {
+            let Some(row) = bus.devices.get_mut(i) else {
+                return false;
+            };
+            if bus.job.changing_mode(row.address) {
                 return false;
             }
-            bus.devices[i].invalidate_mode();
+            row.invalidate_mode();
         }
         bus.native_mode_edit = Some((subnet, node));
         true
     }
     pub fn end_native_edit(&mut self, p: usize, now: u32) {
-        let bus = &mut self.ports[p];
+        let Some(bus) = self.ports.get_mut(p) else {
+            return;
+        };
         if let Some((subnet, node)) = bus.native_mode_edit.take()
             && let Some(i) = bus.mode_target(subnet, node, now)
         {
@@ -643,10 +654,19 @@ impl Inventory {
         }
     }
     pub fn tick(&mut self, now: u32) {
-        self.air_groups
-            .retain(|s| self.ports[usize::from(s.port)].devices[usize::from(s.node)].present(now));
+        self.air_groups.retain(|s| {
+            self.ports
+                .get(usize::from(s.port))
+                .and_then(|port| port.devices.get(usize::from(s.node)))
+                .is_some_and(|row| row.present(now))
+        });
         self.mode_reads.expire(now, |address, incarnation| {
-            let bus = &mut self.ports[usize::from(address / ADDRESS_PORT_SCALE)];
+            let Some(bus) = self
+                .ports
+                .get_mut(usize::from(address / ADDRESS_PORT_SCALE))
+            else {
+                return;
+            };
             if let Some((i, row)) = bus.devices.iter_mut().enumerate().find(|(_, row)| {
                 row.address == address
                     && row.incarnation == incarnation
@@ -729,8 +749,12 @@ impl Inventory {
             while pending != 0 {
                 let i = pending.trailing_zeros() as usize;
                 pending &= pending - 1;
-                port.devices[i].live.dirty &= !mask;
-                if port.devices[i].live.dirty == 0 {
+                let Some(row) = port.devices.get_mut(i) else {
+                    port.pending &= !(1 << i);
+                    continue;
+                };
+                row.live.dirty &= !mask;
+                if row.live.dirty == 0 {
                     port.pending &= !(1 << i);
                 }
             }
@@ -754,8 +778,8 @@ impl Inventory {
         }
         let banks = self.ports.each_ref().map(|p| p.pending);
         self.report_cursor.select(&banks, |(port, node)| {
-            let p = &mut self.ports[port];
-            let row = &mut p.devices[node];
+            let p = self.ports.get_mut(port)?;
+            let row = p.devices.get_mut(node)?;
             let r = if row.present(now) {
                 // Do not send a new mode Report ahead of an older explicit reply.
                 if row.live.dirty & Field::Mode.mask() != 0
@@ -787,7 +811,10 @@ impl Inventory {
         let address = if self.remaining == 0 {
             0
         } else {
-            let value = self.walk[self.cursor];
+            let Some(value) = self.walk.get(self.cursor).copied() else {
+                self.remaining = 0;
+                return None;
+            };
             self.cursor += 1;
             value
         };
@@ -817,8 +844,8 @@ impl Inventory {
             if let Some(value) = broadcast::Value::clock(call.body)
                 && self.broadcasts.is_empty()
                 && !self.ports.iter().any(|p| p.job.frame_waiting())
+                && self.broadcasts.push(value, now)
             {
-                self.broadcasts.push(value, now);
                 return Answer::Reply(call.ok(call.body));
             }
             return Answer::Reply(call.ok(&[codes::UNAVAILABLE; broadcast::THA_CLOCK_BYTES]));
@@ -959,8 +986,11 @@ impl Inventory {
         if call.method == INVENTORY && call.service == service::UPDATE {
             self.air_groups.retain(|s| {
                 address != 0
-                    && self.ports[usize::from(s.port)].devices[usize::from(s.node)].address
-                        != address
+                    && self
+                        .ports
+                        .get(usize::from(s.port))
+                        .and_then(|p| p.devices.get(usize::from(s.node)))
+                        .is_some_and(|row| row.address != address)
             });
             if address == 0 {
                 self.mode_reads.forget_all();
@@ -984,10 +1014,13 @@ impl Inventory {
             self.cursor = 0;
             self.remaining = 1; // terminator, including for an empty inventory
             for row in rows.filter(|r| r.present(now)) {
-                self.walk[self.remaining - 1] = row.address;
+                let Some(slot) = self.walk.get_mut(self.remaining - 1) else {
+                    break;
+                };
+                *slot = row.address;
                 self.remaining += 1;
             }
-            return Answer::Reply(self.walk_next().unwrap());
+            return Answer::Reply(self.walk_next().unwrap_or_else(|| call.ok(&[0, 0])));
         }
         let row = rows
             .into_iter()

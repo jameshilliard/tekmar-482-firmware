@@ -40,8 +40,9 @@ impl Outdoor {
         self.network == 0 && self.supplied.checked_sub(1) == Some(word)
     }
     pub(super) fn publish(&mut self, now: u32, queue: &mut Broadcasts) {
-        queue.push(Value::Outdoor(self.value()), now);
-        self.broadcast = now;
+        if queue.push(Value::Outdoor(self.value()), now) {
+            self.broadcast = now;
+        }
     }
     fn changed(&mut self, before: u16, now: u32, reporting: bool, queue: &mut Broadcasts) {
         if self.value() != before {

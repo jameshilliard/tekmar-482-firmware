@@ -1,7 +1,7 @@
 //! One bus attempt. Only Normal mode schedules a link error response.
 use super::{
     BIT_US, CRC_BITS, CRC_POLYNOMIAL, EOF_BITS, HEADER_BYTES, MAX_BYTES, MAX_LATENESS_US,
-    MESSAGE_SHIFT, PAYLOAD_MASK, PORT_COUNT, SAMPLE_OFFSET_US, STUFF_RUN, crc_bit, gateway_header,
+    MESSAGE_SHIFT, PORT_COUNT, SAMPLE_OFFSET_US, STUFF_RUN, crc_bit, frame_len, gateway_header,
 };
 
 const TX_IDLE_BITS: u32 = 16;
@@ -13,19 +13,17 @@ const LAST_EOF_SLOT: u8 = ACK_SLOT + 1 + EOF_BITS;
 pub struct Request {
     pub port: u8,
     data: [u8; MAX_BYTES],
-    len: usize,
 }
 
 impl Request {
     pub fn new(port: u8, body: &[u8]) -> Option<Self> {
-        let payload_len = usize::from(*body.get(HEADER_BYTES - 1)? & PAYLOAD_MASK);
-        if usize::from(port) >= PORT_COUNT || body.len() != HEADER_BYTES + payload_len {
+        if usize::from(port) >= PORT_COUNT || body.len() != frame_len(*body.get(HEADER_BYTES - 1)?)
+        {
             return None;
         }
         let mut request = Self {
             port,
             data: [0; MAX_BYTES],
-            len: body.len(),
         };
         request.data[..body.len()].copy_from_slice(body);
         Some(request)
@@ -50,7 +48,7 @@ impl Request {
         let mut data = [0; MAX_BYTES];
         data[..HEADER_BYTES].copy_from_slice(&header);
         data[HEADER_BYTES..len].copy_from_slice(payload);
-        Some(Self { port, data, len })
+        Some(Self { port, data })
     }
 }
 
@@ -76,7 +74,7 @@ impl Protected {
     }
     fn next(&mut self) -> Option<bool> {
         let i = self.index;
-        let data_bits = self.request.len * 8;
+        let data_bits = frame_len(self.request.data[HEADER_BYTES - 1]) * 8;
         if i == data_bits + usize::from(CRC_BITS) {
             return None; // No stuffing between the final CRC bit and delimiter.
         }
@@ -86,7 +84,7 @@ impl Protected {
             return Some(self.last);
         }
         let bit = if i < data_bits {
-            let bit = self.request.data[i / 8] & (0x80 >> (i % 8)) != 0;
+            let bit = self.request.data.get(i / 8)? & (0x80 >> (i % 8)) != 0;
             self.crc = crc_bit(self.crc, bit);
             bit
         } else {
@@ -150,7 +148,8 @@ pub struct Sender {
 impl Sender {
     /// Original intended frame, including when arbitration interrupts the attempt.
     pub fn body(&self) -> &[u8] {
-        &self.bits.request.data[..self.bits.request.len]
+        let data = &self.bits.request.data;
+        &data[..frame_len(data[HEADER_BYTES - 1])]
     }
 
     pub fn new(request: &Request, now: u32, mode: Mode) -> Self {
@@ -281,7 +280,6 @@ mod tests {
     fn request() -> Request {
         let mut req = Request {
             port: 0,
-            len: 5,
             data: [0; 67],
         };
         req.data[..5].copy_from_slice(&[0x12, 0x30, 0, 1, 0xa5]);

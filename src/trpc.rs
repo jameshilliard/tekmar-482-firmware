@@ -94,8 +94,7 @@ pub enum AfterDrain {
 
 /// The caller must send the entire response and drain the UART before EnterRom.
 pub struct Reply {
-    bytes: [u8; MAX_REPLY_BYTES],
-    len: usize,
+    bytes: heapless::Vec<u8, MAX_REPLY_BYTES, u8>,
     pub after_drain: AfterDrain,
 }
 
@@ -105,18 +104,35 @@ impl Reply {
     }
 
     pub fn payload(&self) -> &[u8] {
-        &self.bytes[..self.len]
+        &self.bytes
     }
 
+    pub(crate) fn append(&mut self, body: &[u8]) -> bool {
+        self.bytes.extend_from_slice(body).is_ok()
+    }
+
+    #[inline(never)]
     fn new(service: u8, method: u32, body: &[u8]) -> Self {
+        let [a, b, c, d] = method.to_le_bytes();
         let mut reply = Self {
-            bytes: [0; MAX_REPLY_BYTES],
-            len: body.len() + HEADER_BYTES,
+            bytes: heapless::Vec::from_array([service, a, b, c, d]),
             after_drain: AfterDrain::Continue,
         };
-        reply.bytes[0] = service;
-        reply.bytes[1..HEADER_BYTES].copy_from_slice(&method.to_le_bytes());
-        reply.bytes[HEADER_BYTES..reply.len].copy_from_slice(body);
+        if !reply.append(body) {
+            let [e, f, g, h] = BRIDGE_ERROR.to_le_bytes();
+            reply.bytes = heapless::Vec::from_array([
+                service,
+                e,
+                f,
+                g,
+                h,
+                a,
+                b,
+                c,
+                d,
+                BridgeError::InvalidRequest as u8,
+            ]);
+        }
         reply
     }
 }
@@ -218,6 +234,20 @@ impl<'a> Call<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_body_is_not_returned_as_a_truncated_success() {
+        let call = Call {
+            service: REQUEST,
+            method: FIRMWARE_BUILD,
+            body: &[],
+        };
+        let reply = call.ok(&[0; MAX_REPLY_BYTES - HEADER_BYTES + 1]);
+        assert_eq!(
+            reply.payload(),
+            call.error(BridgeError::InvalidRequest).payload()
+        );
+    }
 
     #[test]
     fn only_exact_idle_update_may_enter_rom() {

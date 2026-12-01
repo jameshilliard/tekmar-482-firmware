@@ -1240,7 +1240,6 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
                 extension(12)
                 incoming.extend(corrupt)
                 call(0x187, bytes(2))
-                panel_edges.extend([(clock + 200_000, True), (clock + 300_000, False)])
                 extension(9, bytes([1 << 2]), True)
             elif method == 0x544BF009:
                 assert raw_mode and data[0] == 3 and data[5:] == bytes([1 << 2])
@@ -1330,6 +1329,10 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
                     for port, frame in raw_burst:
                         end = inject(frame, port, after=end)
                     trace_resume = end + 40_000
+                    # Press and release entirely while UART TX is blocked.
+                    # The later panel query must still count the debounced press.
+                    assert clock + 300_000 < trace_resume
+                    panel_edges.extend([(clock + 200_000, True), (clock + 300_000, False)])
                 return
             if phase == "raw-read":
                 assert body in (RAW_SENDS[p], *reads[0])

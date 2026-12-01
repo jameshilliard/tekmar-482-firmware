@@ -7,7 +7,9 @@ pub const TX_RESULT: u8 = 2;
 pub const PORT_ERROR: u8 = 3;
 
 pub fn send_body(data: &[u8]) -> Option<&[u8]> {
-    (data.get(2..capture::PREFIX)? == [0; size_of::<u32>()]).then(|| &data[capture::PREFIX..])
+    (data.get(2..capture::PREFIX)? == [0; size_of::<u32>()])
+        .then(|| data.get(capture::PREFIX..))
+        .flatten()
 }
 
 pub mod port_error {

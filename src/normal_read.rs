@@ -240,8 +240,11 @@ impl Query {
             && [*lo, *hi] == self.block
             && block::report_layout(*support, data.len()).is_some()
             && (self.selector_mask == 0
-                || support & 1 != 0 && data[0] & self.selector_mask == self.selector))
-            .then_some(bit)
+                || support & 1 != 0
+                    && data
+                        .first()
+                        .is_some_and(|value| value & self.selector_mask == self.selector)))
+        .then_some(bit)
     }
 }
 
@@ -249,8 +252,7 @@ pub struct BlockRead {
     phase: Phase,
     query: Query,
     stamp: u32,
-    body: [u8; MAX_BYTES],
-    len: u8,
+    body: heapless::Vec<u8, MAX_BYTES, u8>,
     tx: u8,
 }
 
@@ -265,8 +267,7 @@ impl BlockRead {
             selector: 0,
         },
         stamp: 0,
-        body: [0; MAX_BYTES],
-        len: 0,
+        body: heapless::Vec::new(),
         tx: 0, // Idle storage is zero-initialized; admission sets TX_NOT_SENT.
     };
     pub fn active(&self) -> bool {
@@ -281,7 +282,7 @@ impl BlockRead {
         }
         self.query = query;
         self.stamp = now;
-        self.len = 0;
+        self.body.clear();
         self.tx = TX_NOT_SENT;
         self.phase = Phase::Queued;
         true
@@ -333,8 +334,10 @@ impl BlockRead {
         self.query.nodes &= !bit;
         self.stamp = now;
         if self.query.nodes == 0 {
-            self.body[..body.len()].copy_from_slice(body);
-            self.len = body.len() as u8;
+            if self.body.extend_from_slice(body).is_err() {
+                self.phase = Phase::Done(Status::ControlFull);
+                return false;
+            }
             self.phase = Phase::Done(Status::Report);
         } else if !publish(&self.result(port, Status::More, body)) {
             self.phase = Phase::Done(Status::ControlFull);
@@ -348,20 +351,19 @@ impl BlockRead {
             return None;
         };
         self.phase = Phase::Idle;
-        Some(self.result(port, status, &self.body[..usize::from(self.len)]))
+        Some(self.result(port, status, &self.body))
     }
     fn result(&self, port: u8, status: Status, body: &[u8]) -> Reply {
-        let mut data = [0; MAX_RESULT];
-        data[0] = port;
-        data[1] = status as u8;
-        data[2] = self.tx;
-        let len = if matches!(status, Status::Report | Status::More) {
-            data[3..BLOCK_PREFIX].copy_from_slice(&self.stamp.to_le_bytes());
-            data[BLOCK_PREFIX..BLOCK_PREFIX + body.len()].copy_from_slice(body);
-            BLOCK_PREFIX + body.len()
+        let kind = method::NORMAL_BLOCK_READ;
+        if !matches!(status, Status::Report | Status::More) {
+            return Reply::report(kind, &[port, status as u8, self.tx]);
+        }
+        let [a, b, c, d] = self.stamp.to_le_bytes();
+        let mut reply = Reply::report(kind, &[port, status as u8, self.tx, a, b, c, d]);
+        if reply.append(body) {
+            reply
         } else {
-            3
-        };
-        Reply::report(method::NORMAL_BLOCK_READ, &data[..len])
+            Reply::report(kind, &[port, Status::ControlFull as u8, self.tx])
+        }
     }
 }

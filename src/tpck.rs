@@ -73,9 +73,32 @@ impl Encoder {
         kind: u8,
         data: &[u8],
         room: usize,
-        mut put: impl FnMut(u8),
+        put: impl FnMut(u8),
     ) -> Result<(), TooLong> {
         let len = u8::try_from(data.len()).map_err(|_| TooLong)?;
+        self.write_frame(kind, data, len, room, put);
+        Ok(())
+    }
+
+    /// A queued payload's length already fits the wire's single octet.
+    pub fn write_queued(
+        &mut self,
+        kind: u8,
+        data: &heapless::vec::VecView<u8, u8>,
+        room: usize,
+        put: impl FnMut(u8),
+    ) {
+        self.write_frame(kind, data, data.len() as u8, room, put);
+    }
+
+    fn write_frame(
+        &mut self,
+        kind: u8,
+        data: &[u8],
+        len: u8,
+        room: usize,
+        mut put: impl FnMut(u8),
+    ) {
         let checksum = PAYLOAD_OFFSET + u16::from(len);
         for _ in 0..room {
             if let Some(byte) = self.escaped.take() {
@@ -92,13 +115,15 @@ impl Encoder {
                 }
                 LENGTH_OFFSET => len,
                 KIND_OFFSET => kind,
-                i if i < checksum => data[usize::from(i - PAYLOAD_OFFSET)],
                 i if i == checksum => self.sum,
-                _ => {
-                    self.offset = ENCODED;
-                    put(EOF);
-                    break;
-                }
+                i => match data.get(usize::from(i - PAYLOAD_OFFSET)) {
+                    Some(&byte) => byte,
+                    None => {
+                        self.offset = ENCODED;
+                        put(EOF);
+                        break;
+                    }
+                },
             };
             if offset < checksum {
                 self.sum = self.sum.wrapping_add(byte);
@@ -113,7 +138,6 @@ impl Encoder {
                 put(byte);
             }
         }
-        Ok(())
     }
 }
 
@@ -192,10 +216,13 @@ impl Decoder {
                         fault(HostError::TpckFraming);
                     }
                     self.reset();
-                    return valid.then(|| Packet {
-                        kind: self.kind,
-                        data: &self.bytes[..usize::from(self.len)],
-                    });
+                    return valid
+                        .then(|| self.bytes.get(..usize::from(self.len)))
+                        .flatten()
+                        .map(|data| Packet {
+                            kind: self.kind,
+                            data,
+                        });
                 }
                 ESC if self.state != State::End => {
                     self.escaped = true;
@@ -222,7 +249,12 @@ impl Decoder {
                 }
             }
             State::Payload => {
-                self.bytes[usize::from(self.used)] = byte;
+                let Some(slot) = self.bytes.get_mut(usize::from(self.used)) else {
+                    fault(HostError::TpckFraming);
+                    self.reset();
+                    return None;
+                };
+                *slot = byte;
                 self.used += 1;
                 self.sum = self.sum.wrapping_add(byte);
                 if self.used == self.len {

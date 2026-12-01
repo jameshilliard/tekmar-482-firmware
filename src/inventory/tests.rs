@@ -4,6 +4,15 @@ mod mode_requests;
 mod read_scheduler;
 
 #[test]
+fn short_setpoint_status_does_not_panic_or_classify_a_device() {
+    let mut inv = Inventory::new();
+    for body in [&[][..], &[0][..]] {
+        observe(&mut inv, 0, 1, 1, message::SETPOINT_STATUS, body, 0);
+        assert!(!inv.ports[0].devices[0].live.is_setpoint_device());
+    }
+}
+
+#[test]
 fn network_error_preserves_events_and_reads_latest_even_before_the_queue_drains() {
     let mut inv = Inventory::new();
     observe(&mut inv, 2, 9, 0, 0x3d7, &[0xc6, 0xa5], 0);

@@ -16,7 +16,14 @@ impl ReportCursor {
         banks: &[u32],
         mut emit: impl FnMut((usize, usize)) -> Option<T>,
     ) -> Option<T> {
-        let mut bank = self.bank;
+        if banks.is_empty() {
+            return None;
+        }
+        let mut bank = if self.bank < banks.len() {
+            self.bank
+        } else {
+            0
+        };
         let suffix = u32::MAX.checked_shl(self.next_bit).unwrap_or(0);
         for offset in 0..=banks.len() {
             // Visit the starting bank in two pieces, exactly once per bit.
@@ -25,7 +32,7 @@ impl ReportCursor {
                 n if n == banks.len() => !suffix,
                 _ => u32::MAX,
             };
-            let mut pending = banks[bank] & range;
+            let mut pending = banks.get(bank).copied()? & range;
             while pending != 0 {
                 let bit = pending.trailing_zeros();
                 pending &= pending - 1;

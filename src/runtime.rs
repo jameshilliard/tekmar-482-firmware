@@ -1,11 +1,7 @@
-//! Thread-mode Embassy runtime for the single-core ARM7. No VIC source is enabled.
-use core::cell::{Cell, RefCell};
-use core::task::Waker;
-use critical_section::{CriticalSection, Mutex};
-use embassy_executor::{Spawner, raw::Executor};
-use embassy_time_driver::Driver;
-use embassy_time_queue_utils::Queue;
-use static_cell::StaticCell;
+//! One Embassy spin executor and one permanently allocated initial task.
+use crate::board::probe::{BootResources, run};
+use core::{future::Future, mem::MaybeUninit};
+use embassy_executor::{Executor, Spawner, raw::TaskStorage};
 
 struct Arm7;
 critical_section::set_impl!(Arm7);
@@ -25,61 +21,55 @@ unsafe impl critical_section::Impl for Arm7 {
     }
 }
 
-struct Clock {
-    ticks: Mutex<Cell<u64>>,
-    next: Mutex<Cell<u64>>,
-    queue: Mutex<RefCell<Queue>>,
+// The async function's future is anonymous. Size its storage from the actual
+// function (including Embassy's task header), not an arbitrary task arena.
+const fn task_words<F: Future + 'static>(_: fn(BootResources) -> F) -> usize {
+    size_of::<TaskStorage<F>>().div_ceil(size_of::<u64>())
 }
 
-impl Clock {
-    fn sample(&self, cs: CriticalSection<'_>) -> u64 {
-        let ticks = self.ticks.borrow(cs);
-        let previous = ticks.get();
-        let elapsed = crate::board::panel::now().wrapping_sub(previous as u32);
-        let next = previous + u64::from(elapsed);
-        ticks.set(next);
-        next
-    }
+const ROOT_WORDS: usize = task_words(run);
+#[repr(transparent)]
+struct InitialTask([MaybeUninit<u64>; ROOT_WORDS]);
 
-    fn service(&self) {
-        critical_section::with(|cs| {
-            let now = self.sample(cs);
-            let alarm = self.next.borrow(cs);
-            if now >= alarm.get() {
-                alarm.set(self.queue.borrow_ref_mut(cs).next_expiration(now));
+impl InitialTask {
+    fn spawn<F: Future + 'static>(&'static mut self, spawner: Spawner, future: impl FnOnce() -> F) {
+        const {
+            assert!(size_of::<TaskStorage<F>>() <= size_of::<Self>());
+            assert!(align_of::<TaskStorage<F>>() <= align_of::<Self>());
+        }
+        // The exclusive static borrow is consumed here. Every byte of this
+        // suitably aligned slot is uninitialized storage until the write.
+        let slot = unsafe { &mut *self.0.as_mut_ptr().cast::<MaybeUninit<TaskStorage<F>>>() };
+        let task = slot.write(TaskStorage::new());
+        match task.spawn(future) {
+            Ok(token) => spawner.spawn(token),
+            // A freshly initialized, unpublished slot cannot already be busy.
+            // Refuse to link if the optimizer cannot prove that for this target.
+            Err(embassy_executor::SpawnError::Busy) => {
+                unsafe extern "C" {
+                    fn ERROR_initial_task_was_not_proven_fresh() -> !;
+                }
+                unsafe { ERROR_initial_task_was_not_proven_fresh() }
             }
-        });
+        }
     }
 }
 
-impl Driver for Clock {
-    fn now(&self) -> u64 {
-        critical_section::with(|cs| self.sample(cs))
-    }
-
-    fn schedule_wake(&self, at: u64, waker: &Waker) {
-        critical_section::with(|cs| {
-            if self.queue.borrow_ref_mut(cs).schedule_wake(at, waker) {
-                let alarm = self.next.borrow(cs);
-                alarm.set(alarm.get().min(at));
-            }
-        });
-    }
+pub(super) struct BootExecutor {
+    executor: MaybeUninit<Executor>,
+    task: InitialTask,
 }
 
-embassy_time_driver::time_driver_impl!(static CLOCK: Clock = Clock {
-    ticks: Mutex::new(Cell::new(0)),
-    next: Mutex::new(Cell::new(u64::MAX)),
-    queue: Mutex::new(RefCell::new(Queue::new())),
-});
+impl BootExecutor {
+    pub(super) const EMPTY: Self = Self {
+        executor: MaybeUninit::uninit(),
+        task: InitialTask([MaybeUninit::uninit(); _]),
+    };
 
-pub fn run(start: impl FnOnce(Spawner)) -> ! {
-    static EXECUTOR: StaticCell<Executor> = StaticCell::new();
-    let executor = EXECUTOR.init_with(|| Executor::new(core::ptr::null_mut()));
-    start(executor.spawner());
-    loop {
-        CLOCK.service();
-        // Only this thread polls the executor; the spin pender never calls poll.
-        unsafe { executor.poll() };
+    pub(super) fn start(&'static mut self, resources: BootResources) -> ! {
+        let Self { executor, task } = self;
+        executor.write(Executor::new()).run(move |spawner| {
+            task.spawn(spawner, move || run(resources));
+        })
     }
 }

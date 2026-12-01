@@ -129,15 +129,11 @@ impl ModeReads {
         if self.ready == 0 {
             return None;
         }
-        let (i, w) = self
-            .waits
-            .iter_mut()
-            .enumerate()
-            .find(|(_, w)| w.answer.is_some())?;
+        let w = self.waits.iter_mut().find(|w| w.answer.is_some())?;
         let result = reply(w.address, w.answer?);
         w.copies -= 1;
         if w.copies == 0 {
-            self.waits.remove(i);
+            self.waits.retain(|w| w.copies != 0);
             self.ready -= 1;
         }
         Some(result)
