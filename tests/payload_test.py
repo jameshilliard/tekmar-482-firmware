@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from frames import encode, replay
-from payloads import DECODERS, decode_payload
+from payloads import DECODERS, MESSAGE_NAMES, decode_payload, details
 from payloads.climate import AirGroupTargets, AirStatus, AirTarget, ThermostatConfiguration, ThermostatMode as Mode
 from payloads.codec import Reader
 from payloads.faults import NetworkFault, SensorCircuit
@@ -31,6 +31,13 @@ def decode(mid, hex_bytes):
 
 
 class PayloadTests(unittest.TestCase):
+    def test_header_names_do_not_invent_payload_layouts(self):
+        self.assertEqual(set(MESSAGE_NAMES) - DECODERS.keys(),
+                         {*range(0x174, 0x17e), 0x301, 0x303, 0x305})
+        self.assertEqual(details(0x17c, b"\xca\x35"), "SnowSensorReq opaque_hex=ca35")
+        self.assertEqual(details(0x303, b""), "ModeSyncReport opaque_hex=")
+        self.assertEqual(details(0x123, b"\xca"), "")
+
     def test_stage_selection_is_a_three_byte_one_based_bitmap(self):
         ids = (0x35f, 0x397, 0x39f, 0x3a7, 0x3af, 0x3b7, 0x3bf)
         self.assertEqual(set(StageCommand), set(ids))

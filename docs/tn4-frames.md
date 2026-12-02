@@ -693,6 +693,24 @@ even to members on other ports. The bridge associates that code with the
 reporting master: a replacement, move or role change retires its old gate.
 Neither a former master nor an unrelated group can clear its successor's gate.
 
+The 486 runtime's header-name lookup (`tn4_header_type_name_table` at
+`0x0029c8cc` in the inspected image) reads bits 20..29 of the big-endian
+header and searches 70 type/name pairs followed by a zero sentinel.
+The following names are confirmed by that table; it does not establish
+payload fields, units, destinations or whether a write is supported.
+
+| ID | Header name | ID | Header name |
+| --- | --- | --- | --- |
+| 174 | SnowRelayStatus | 17B | SnowSensorStatus |
+| 175 | SnowMasterStatus | 17C | SnowSensorReq |
+| 176 | SnowHeatDemand | 17D | SnowZoneLog |
+| 177 | SnowCycleStart | 301 | ModeSyncRequest |
+| 178 | SnowMasterPres | 303 | ModeSyncReport |
+| 179 | SnowSeqType | 305 | ModeSyncEnable |
+| 17A | SnowPriority | | |
+
+IDs above are hexadecimal. Trace tools preserve the entire payload as opaque.
+
 **Indexed reference differences.** The SW 11 indexed `PlantLoopStatus`
 reader accidentally includes the mode bits in its target and always reads
 the minimum flag as zero. Its declarative layout separates a 13-bit
