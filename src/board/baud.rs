@@ -1,9 +1,12 @@
 //! Reacquire from ordinary TPCK frames. Only validated RX can change the TX rate.
 use super::{
-    lpc2146::{PCLK_HZ, gpio, uart0},
+    lpc2146::{PCLK_HZ, uart0},
     read, write,
 };
+#[cfg(not(feature = "485"))]
 use tekmar_482_firmware::tpck::Decoder;
+#[cfg(feature = "485")]
+use tekmar_482_firmware::tpck::host485::Host as Decoder;
 
 const VENDOR_BAUD: u32 = 9_600;
 const DIVISOR_CLOCK: u32 = uart0::CLOCKS_PER_BIT * VENDOR_BAUD;
@@ -94,11 +97,12 @@ impl Acquisition {
         &mut self,
         now: u32,
         parser: &mut Decoder,
+        rx_low: bool,
         pending: bool,
         tx_idle: impl FnOnce() -> bool,
     ) {
         // Wrong-speed activity may produce no complete character in the FIFO.
-        if read(gpio::FIO0 + gpio::PIN) & gpio::RXD0 == 0 {
+        if rx_low {
             self.activity(now);
         }
         let quiet = self

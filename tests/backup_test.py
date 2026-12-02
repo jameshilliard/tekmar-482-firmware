@@ -16,6 +16,7 @@ from unittest.mock import call, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import backup
 import ram_trial
+from check_image import check
 from firmware_info import FirmwareTarget
 
 
@@ -31,7 +32,27 @@ class Transcript:
         return self.lines.popleft() + b"\r\n"
 
 
+def synthetic_image(base, model, profile):
+    # Two pages with a short, unaligned tail exercise chunking and padding.
+    data = bytearray(b"\xff" * 4101)
+    vectors = [0xe59ff018] * 8
+    vectors[5] = -7 * vectors[0] & 0xffffffff
+    struct.pack_into("<16I", data, 0, *vectors, *([base + 0x200] * 8))
+    struct.pack_into("<8sHH40s", data, 0x100, b"TEKMARFW", model, profile, b"1" * 40)
+    return bytes(data)
+
+
 class BackupTest(unittest.IsolatedAsyncioTestCase):
+    def test_485_board_identity_does_not_substitute_for_link_placement(self):
+        for base, ram in [(0, False), (0x40001000, True)]:
+            with self.subTest(ram=ram):
+                image = synthetic_image(base, 485, 1)
+                check(image, ram=ram, target=(485, 1))
+                with self.assertRaisesRegex(ValueError, "vector"):
+                    check(image, ram=not ram, target=(485, 1))
+                for board in FirmwareTarget:
+                    with self.assertRaisesRegex(ValueError, "hardware target"):
+                        check(image, ram=ram, target=board.value)
     def test_rom_uu_final_quartet(self):
         self.assertEqual(backup.decode_uu(b"!Y>7E"), b"\xe5")
         for bad in (b"", b"!Y>", b"!Y>7E!", b"!Y>7\x7f"):
@@ -69,19 +90,10 @@ class BackupTest(unittest.IsolatedAsyncioTestCase):
                 backup.restore_image(raw, other, ref)
 
     async def test_ram_trial_requires_correct_link_and_exact_readback(self):
-        # Two pages with a short, unaligned tail exercise chunking and padding.
-        def image(base):
-            data = bytearray(b"\xff" * 4101)
-            vectors = [0xe59ff018] * 8
-            vectors[5] = -7 * vectors[0] & 0xffffffff
-            struct.pack_into("<16I", data, 0, *vectors, *([base + 0x200] * 8))
-            data[0x100:0x134] = b"TEKMARFW\xe2\x01\x02\0" + b"1" * 40
-            return bytes(data)
-
-        ram = image(ram_trial.BASE)
+        ram = synthetic_image(ram_trial.BASE, 482, 2)
         untouched = Transcript([])
         with self.assertRaises(ValueError):
-            await ram_trial.start_image(untouched, image(0), FirmwareTarget.LATE_482.value)
+            await ram_trial.start_image(untouched, synthetic_image(0, 482, 2), FirmwareTarget.LATE_482.value)
         with self.assertRaises(ValueError):
             await ram_trial.start_image(untouched, ram, FirmwareTarget.EARLY_482.value)
         self.assertEqual(untouched.sent, [])

@@ -8,7 +8,7 @@ publish = false
 default = ["482-late"]
 482-early = []
 482-late = []
-485-uart-trial = ["ram-trial"]
+485 = []
 ram-trial = []
 
 [dependencies]

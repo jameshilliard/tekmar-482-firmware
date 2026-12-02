@@ -37,6 +37,11 @@ pub mod uart0 {
 }
 
 pub mod gpio {
+    pub const SYSTEM_CONTROLS: usize = 0xe01f_c1a0;
+    #[cfg(feature = "485")]
+    pub const FAST_PORT0: u32 = 1;
+    #[cfg(feature = "485")]
+    pub const IO0PIN: usize = 0xe002_8000;
     pub const FIO0: usize = 0x3fff_c000;
     pub const FIO1: usize = FIO0 + 0x20;
     pub const MASK: usize = 0x10;
@@ -50,10 +55,14 @@ pub mod gpio {
 }
 
 pub mod timer {
+    pub const TIMER0: usize = 0xe000_4000;
+    pub const TIMER0_POWER: u32 = 1 << 1;
     pub const CONTROL: usize = 0x04;
     pub const COUNTER: usize = 0x08;
     pub const PRESCALE: usize = 0x0c;
     pub const MATCH_CONTROL: usize = 0x14;
+    pub const CAPTURE_CONTROL: usize = 0x28;
+    pub const COUNT_CONTROL: usize = 0x70;
     pub const ENABLE: u32 = 1;
     pub const RESET: u32 = 1 << 1;
     pub const FIRST_CAPTURE_IRQ: usize = 4;

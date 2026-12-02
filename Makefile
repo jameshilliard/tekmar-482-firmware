@@ -1,14 +1,15 @@
-BOARDS := 482-early 482-late
+RELEASE_BOARDS := 482-early 482-late
+FLASH_BOARDS := $(RELEASE_BOARDS) 485
 BOARD ?= 482-late
 ELF := thumbv4t-none-eabi/release/tekmar-482-firmware
 IMAGES := target/images
 RAM_ELF := target/ram/$(BOARD)
 OBJCOPY ?= arm-none-eabi-objcopy
 
-.PHONY: image ram-trial check check-ram check-485-uart $(addprefix image-,$(BOARDS)) $(addprefix check-,$(BOARDS))
-image: $(addprefix image-,$(BOARDS))
+.PHONY: image ram-trial check check-ram $(addprefix image-,$(FLASH_BOARDS)) $(addprefix check-,$(FLASH_BOARDS))
+image: $(addprefix image-,$(RELEASE_BOARDS))
 
-$(addprefix image-,$(BOARDS)): image-%:
+$(addprefix image-,$(FLASH_BOARDS)): image-%:
 	RUSTC_BOOTSTRAP=1 cargo firmware --no-default-features --features $* --target-dir target/$*
 	mkdir -p $(IMAGES)
 	cp target/$*/$(ELF) $(IMAGES)/$*
@@ -25,18 +26,18 @@ ram-trial:
 	$(OBJCOPY) -O binary $(RAM_ELF) $(RAM_ELF).bin
 	python3 tools/check_image.py --ram --board $(BOARD) $(RAM_ELF).bin
 
-$(addprefix check-,$(BOARDS)): check-%: image-%
+$(addprefix check-,$(RELEASE_BOARDS)): check-%: image-%
 	cargo test --locked --lib --no-default-features --features $*
 	RUSTC_BOOTSTRAP=1 cargo clippy --locked --release --no-default-features --features $* --target-dir target/$* --target thumbv4t-none-eabi -Zbuild-std=core -- -D warnings
 	uv run --script tests/smoke.py --board $* $(IMAGES)/$*.bin
 	uv run --script tests/smoke.py --board $* --fast $(IMAGES)/$*.bin
 
-check-485-uart:
-	$(MAKE) ram-trial BOARD=485-uart-trial
-	RUSTC_BOOTSTRAP=1 cargo clippy --locked --release --no-default-features --features 485-uart-trial --target-dir target/ram-trial/485-uart-trial --target thumbv4t-none-eabi -Zbuild-std=core -- -D warnings
-	uv run --script tests/uart485.py target/ram/485-uart-trial.bin
+check-485: image-485
+	cargo test --locked --lib --no-default-features --features 485
+	RUSTC_BOOTSTRAP=1 cargo clippy --locked --release --no-default-features --features 485 --target-dir target/485 --target thumbv4t-none-eabi -Zbuild-std=core -- -D warnings
+	uv run --script tests/uart485.py $(IMAGES)/485.bin
 
-check: $(addprefix check-,$(BOARDS)) check-485-uart
+check: $(addprefix check-,$(FLASH_BOARDS))
 	cargo fmt --check
 	RUSTC_BOOTSTRAP=1 python3 tests/panic_guard.py
 	uv run --script tests/host.py
@@ -45,5 +46,9 @@ check: $(addprefix check-,$(BOARDS)) check-485-uart
 	uv run --script tests/backup_test.py
 
 check-ram: ram-trial
+ifeq ($(BOARD),485)
+	uv run --script tests/uart485.py --ram $(RAM_ELF).bin
+else
 	uv run --script tests/smoke.py --board $(BOARD) --ram $(RAM_ELF).bin
 	uv run --script tests/smoke.py --board $(BOARD) --ram --fast $(RAM_ELF).bin
+endif

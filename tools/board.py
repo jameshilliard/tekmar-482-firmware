@@ -146,7 +146,7 @@ async def panel(port, test=False, *, check_input=None, seconds=60):
     print("LED GPIO readback passed: bus 0, 1, 2, 3, 4, Test.")
 
 
-async def identify(port, *, allow_uart_trial=False):
+async def identify(port, *, management_only_ok=False):
     port.decoder.strict = False
     try:
         for _ in range(5):
@@ -159,8 +159,8 @@ async def identify(port, *, allow_uart_trial=False):
             caps = await call(port, 1)
     finally:
         port.decoder.strict = True
-    trial = allow_uart_trial and caps == bytes((WIRE_VERSION, 0, 0, 2))
-    if len(caps) < 4 or caps[1] > 1 or (caps[2] != 5 and not trial):
+    management_only = management_only_ok and caps == bytes((WIRE_VERSION, 0, 0, 2))
+    if len(caps) < 4 or caps[1] > 1 or (caps[2] != 5 and not management_only):
         raise RuntimeError("missing binary bridge capabilities")
     if caps[0] != WIRE_VERSION:
         raise RuntimeError(f"unsupported custom bridge wire version {caps[0]}; expected {WIRE_VERSION}")
@@ -176,11 +176,11 @@ async def set_mode(port, mode, *, extensions=False, receive=None):
 
 
 async def request(port, enter_isp, *, target=None):
-    caps = await identify(port, allow_uart_trial=True)
+    caps = await identify(port, management_only_ok=True)
     if not enter_isp or target is not None or caps[2] == 0:
         info = FirmwareInfo.decode(await call(port, 4))
         if caps[2] == 0 and info.target != (485, 1):
-            raise RuntimeError("unexpected UART trial identity")
+            raise RuntimeError("unexpected management-only board identity")
         if target is not None and info.target != target.value:
             raise RuntimeError("running firmware and requested board do not match")
     if not enter_isp:

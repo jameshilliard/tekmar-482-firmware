@@ -236,9 +236,9 @@ impl<'a> Call<'a> {
         Some(reply)
     }
 
-    /// Identification and ROM handoff only; the 485 SRAM trial owns no buses.
-    #[cfg(feature = "485-uart-trial")]
-    pub fn uart_trial(&self) -> Option<Reply> {
+    /// Identification and ROM handoff only; the 485 management target owns no buses.
+    #[cfg(feature = "485")]
+    pub fn uart_management(&self) -> Option<Reply> {
         if let Some(version) = GatewayVersion::from_method(self.method) {
             return (self.service == REQUEST && matches!(self.body.len(), 0 | 2))
                 .then(|| self.ok(&version.word()));

@@ -38,9 +38,11 @@ and 187500 baud in the emulator. It tests all five capture/TX paths, UART
 backpressure, panel deadlines, stack headroom and the handoff to ROM.
 Neither compilation nor emulation writes a physical device.
 
-There is also a [485 UART bring-up image](docs/485-uart.md).
-`make check-485-uart` builds and emulates it in SRAM. It is not a flash
-target or a replacement for the 485's stock bus controller.
+For the **485 MCU**, `make image-485` builds a separate [management-only
+flash image](docs/485-uart.md) at `target/images/485.hex` and `485.bin`.
+`make check-485` boots the flash build in the emulator at both UART
+rates; the SRAM trial is optional. The 485 build does not yet operate the
+tN4 buses and is not included in the Python distribution or automatic updates.
 
 **No target executable may contain a reachable Rust panic.** The board
 linker requires the shared bare-metal panic handler, which calls an

@@ -2,17 +2,10 @@
 
 #[cfg(any(
     all(feature = "482-early", feature = "482-late"),
-    all(
-        feature = "485-uart-trial",
-        any(feature = "482-early", feature = "482-late")
-    ),
-    not(any(
-        feature = "482-early",
-        feature = "482-late",
-        feature = "485-uart-trial"
-    ))
+    all(feature = "485", any(feature = "482-early", feature = "482-late")),
+    not(any(feature = "482-early", feature = "482-late", feature = "485"))
 ))]
-compile_error!("select exactly one board: 482-early, 482-late or the SRAM-only 485-uart-trial");
+compile_error!("select exactly one board: 482-early, 482-late or 485");
 
 #[derive(Clone, Copy)]
 pub enum BoardProfile {
@@ -37,7 +30,7 @@ impl BoardProfile {
 
 pub const BOARD: BoardProfile = if cfg!(feature = "482-early") {
     BoardProfile::Early482
-} else if cfg!(feature = "485-uart-trial") {
+} else if cfg!(feature = "485") {
     BoardProfile::Uart485
 } else {
     BoardProfile::Late482

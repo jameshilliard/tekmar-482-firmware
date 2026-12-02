@@ -6,14 +6,14 @@ use super::{
 };
 use tekmar_482_firmware::tn4::PORT_COUNT;
 
-const TIMERS: [usize; 2] = [0xe000_4000, 0xe000_8000];
+const TIMERS: [usize; 2] = [timer::TIMER0, 0xe000_8000];
 const IR: usize = 0;
 use timer::{CONTROL as TCR, COUNTER as TC, MATCH_CONTROL as MCR, PRESCALE as PR};
 const CAPTURE_PIN_FUNCTION: u32 = 2;
-const CCR: usize = 0x28;
+const CCR: usize = timer::CAPTURE_CONTROL;
 const CR0: usize = 0x2c;
-const CTCR: usize = 0x70;
-const TIMER_POWER: u32 = (1 << 1) | (1 << 2);
+const CTCR: usize = timer::COUNT_CONTROL;
+const TIMER_POWER: u32 = timer::TIMER0_POWER | (1 << 2);
 const FIO0MASK: usize = gpio::FIO0 + gpio::MASK;
 const FIO0PIN: usize = gpio::FIO0 + gpio::PIN;
 

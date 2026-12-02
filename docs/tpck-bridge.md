@@ -1,6 +1,6 @@
 # TPCK gateway protocol
 
-Both firmware images start in Normal mode. At 9600 baud, 8N1, a host
+Both 482 firmware images start in Normal mode. At 9600 baud, 8N1, a host
 can send a complete ordinary TPCK frame without a training command.
 Normal mode implements gateway identification, device inventory, device
 identity and thermostat telemetry. See [Normal method coverage](normal-mode.md) for supported services
@@ -101,7 +101,8 @@ Both shipped images use model 482. Profile 1 (`e2 01 01 00`, `482-early`)
 is for lots 6662 through 11474; reporting starts off and P0.7 is unused.
 Profile 2 (`e2 01 02 00`, `482-late`) reads the reporting DIP on lots
 11663 and later. The vendor does not classify the intervening lots.
-No 485 image is qualified for installation. The
+The separate [485 management image](485-uart.md) is model 485, profile 1
+(`e5 01 01 00`); it is not a qualified gateway or an automatic installation target. The
 record identifies the installed image's intended hardware, not a silicon
 board identifier. A Git revision alone cannot select a target.
 

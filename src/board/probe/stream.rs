@@ -640,11 +640,17 @@ pub(crate) async fn run(resources: BootResources) -> ! {
         out.flush_trace_gap(false);
         out.flush_raw_gap(false);
         if !reboot && !mode.transitioning() {
-            baud.poll(now[0], &mut decoder, out.pending(), || {
-                !out.frame_started()
-                    && uart.status(errors, time.millis) & (uart0::TEMT | uart0::RX_READY)
-                        == uart0::TEMT
-            });
+            baud.poll(
+                now[0],
+                &mut decoder,
+                read(super::FIO0PIN) & super::gpio::RXD0 == 0,
+                out.pending(),
+                || {
+                    !out.frame_started()
+                        && uart.status(errors, time.millis) & (uart0::TEMT | uart0::RX_READY)
+                            == uart0::TEMT
+                },
+            );
         }
         'receive: for _ in 0..uart0::FIFO_BYTES {
             if reboot

@@ -100,12 +100,16 @@ pub struct Host {
 }
 
 impl Host {
+    pub fn idle(&self) -> bool {
+        self.decoder.idle()
+    }
+
     pub fn reset(&mut self) {
         self.decoder.reset();
         self.prefix = None;
     }
 
-    pub fn push(&mut self, byte: u8, mut fault: impl FnMut(HostError)) -> Option<Input<'_>> {
+    pub fn push(&mut self, byte: u8, mut fault: impl FnMut(HostError)) -> Option<Packet<'_>> {
         // The only stock 485 packets long enough for a reserved length are
         // type 1 (10..73 bytes). 2f 01 and 35 01 therefore mean literal
         // lengths; 2f followed by a reserved byte is an escaped 482 length.
@@ -131,11 +135,11 @@ impl Host {
             self.prefix = Some(byte);
             return None;
         }
-        classify(self.decoder.push(byte, fault)?)
+        self.decoder.push(byte, fault)
     }
 }
 
-fn classify(packet: Packet<'_>) -> Option<Input<'_>> {
+pub fn classify(packet: Packet<'_>) -> Option<Input<'_>> {
     match (packet.kind, packet.data) {
         (TN4, [NATIVE_SERVICE, selector, _, _, _, _, body @ ..])
             if body.len() == frame_len(*body.get(HEADER_BYTES - 1)?) =>
@@ -187,7 +191,10 @@ mod tests {
             let mut delivered = 0;
             encoder
                 .write(TN4, &payload[..size], usize::MAX, |byte| {
-                    if let Some(input) = host.push(byte, |_| panic!("valid 485 frame rejected")) {
+                    if let Some(input) = host
+                        .push(byte, |_| panic!("valid 485 frame rejected"))
+                        .and_then(classify)
+                    {
                         let Input::Native { selector, body } = input else {
                             panic!("wrong route")
                         };

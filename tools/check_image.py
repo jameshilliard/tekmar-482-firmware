@@ -5,9 +5,10 @@ import os
 import struct
 from pathlib import Path
 
-from firmware_info import FIRMWARE_INFO, FIRMWARE_INFO_OFFSET, TARGETS_BY_NAME, FirmwareInfo, FirmwareTarget
+from firmware_info import FIRMWARE_INFO, FIRMWARE_INFO_OFFSET, TARGETS_BY_NAME, FirmwareInfo
 
-UART_TRIAL_485 = (485, 1)
+# Local build targets are intentionally separate from the release installer allowlist.
+IMAGE_TARGETS = {name: t.value for name, t in TARGETS_BY_NAME.items()} | {"485": (485, 1)}
 
 
 def check(image: bytes, ram: bool = False, *, target: tuple[int, int], revision: str | None = None) -> None:
@@ -15,9 +16,7 @@ def check(image: bytes, ram: bool = False, *, target: tuple[int, int], revision:
     if not 0x200 < len(image) <= capacity:
         raise ValueError("image outside the intended memory region")
     info = FirmwareInfo.decode(image[FIRMWARE_INFO_OFFSET:FIRMWARE_INFO_OFFSET + FIRMWARE_INFO.size])
-    if not (ram and target == UART_TRIAL_485):
-        FirmwareTarget(target)
-    if info.target != target or (
+    if target not in IMAGE_TARGETS.values() or info.target != target or (
         revision is not None and (info.revision or "unversioned") != revision
     ):
         raise ValueError("image does not match the expected hardware target and build revision")
@@ -36,11 +35,9 @@ def check(image: bytes, ram: bool = False, *, target: tuple[int, int], revision:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--ram", action="store_true")
-    targets = {s: t.value for s, t in TARGETS_BY_NAME.items()}
-    targets["485-uart-trial"] = UART_TRIAL_485
-    parser.add_argument("--board", required=True, choices=targets)
+    parser.add_argument("--board", required=True, choices=IMAGE_TARGETS)
     parser.add_argument("image", type=Path)
     args = parser.parse_args()
     image = args.image.read_bytes()
-    check(image, args.ram, target=targets[args.board], revision=os.getenv("TEKMAR_BUILD_REVISION", "unversioned"))
+    check(image, args.ram, target=IMAGE_TARGETS[args.board], revision=os.getenv("TEKMAR_BUILD_REVISION", "unversioned"))
     print(f"{args.board}: {len(image)} bytes; identity, vectors, protection word and image bounds OK")

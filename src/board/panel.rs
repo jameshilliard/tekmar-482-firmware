@@ -12,7 +12,7 @@ use tekmar_482_firmware::hardware::BOARD;
 use tekmar_482_firmware::onboard_test::{Notice, OnboardTest, PanelInputs, PanelNotices};
 use tekmar_482_firmware::tn4::PORT_COUNT;
 
-const SCS: usize = 0xe01f_c1a0;
+const SCS: usize = super::lpc2146::gpio::SYSTEM_CONTROLS;
 const PINSEL2: usize = 0xe002_c014;
 const FAST_GPIO_BOTH_PORTS: u32 = 3;
 const PANEL_INPUT_MUX: u32 = (3 << 28)
