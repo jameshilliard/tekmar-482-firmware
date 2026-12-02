@@ -4,9 +4,9 @@ use super::{
     read, write,
 };
 #[cfg(not(feature = "485"))]
-use tekmar_482_firmware::tpck::Decoder;
+use tekmar_tn4_firmware::tpck::Decoder;
 #[cfg(feature = "485")]
-use tekmar_482_firmware::tpck::host485::Host as Decoder;
+use tekmar_tn4_firmware::tpck::host485::Host as Decoder;
 
 const VENDOR_BAUD: u32 = 9_600;
 const DIVISOR_CLOCK: u32 = uart0::CLOCKS_PER_BIT * VENDOR_BAUD;

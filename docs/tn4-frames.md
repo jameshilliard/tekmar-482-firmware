@@ -1,6 +1,6 @@
 # Native tN4 frame reference
 
-Use this reference to interpret bytes from a 482 running the custom bridge.
+Use this reference to interpret native tN4 bus frames.
 The [UART interface](interfaces.md#stream-decoded-frames) transports these
 frames. The stock 482's TPCK/tRPC methods are a different protocol: for
 example, native `0x31f` is a remote clock report, not a request to read the

@@ -1,8 +1,11 @@
-# tekmar 482 development firmware
+# tekmar tN4 gateway firmware
 
-A standalone Rust/Embassy image for the LPC2146-based 482 with the 12 MHz
-crystal. Installing it replaces the factory firmware. UART0 carries [binary TPCK packets](docs/tpck-bridge.md) for tRPC management,
-passive tN4 capture, single-attempt sends and entry into ROM ISP.
+Rust/Embassy firmware for LPC2146-based tekmar tN4 gateways. The two 482
+targets support tRPC management, passive tN4 capture and single-attempt
+sends over [binary TPCK](docs/tpck-bridge.md). The [485 target](docs/485-uart.md)
+supports UART management and ROM ISP entry, but not tN4 bus traffic yet.
+Installing an image replaces the factory firmware; select the target for
+the physical board.
 
 ## Build and test on Linux
 
@@ -68,7 +71,7 @@ of these definitions.
 
 Use flash for routine hardware tests as well. Build the Python client's
 sdist with this firmware revision pinned, then use its
-[`tekmar-482 update` procedure](https://github.com/jameshilliard/tekmar-482#installation-and-updates).
+[`tekmar-tn4 update` procedure](https://github.com/jameshilliard/tekmar-tn4#installation-and-updates).
 This skips an already-current build and verifies the revision after an update.
 
 ### Execution model

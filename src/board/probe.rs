@@ -4,7 +4,7 @@ use super::{
     lpc2146::{PRESCALE_MICROSECONDS, gpio, timer},
     read, write,
 };
-use tekmar_482_firmware::tn4::PORT_COUNT;
+use tekmar_tn4_firmware::tn4::PORT_COUNT;
 
 const TIMERS: [usize; 2] = [timer::TIMER0, 0xe000_8000];
 const IR: usize = 0;

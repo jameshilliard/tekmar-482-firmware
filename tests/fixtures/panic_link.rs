@@ -3,7 +3,7 @@
 #![no_main]
 
 #[cfg(not(without_guard))]
-use tekmar_482_firmware as _;
+use tekmar_tn4_firmware as _;
 
 core::arch::global_asm!(
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/startup.S")),

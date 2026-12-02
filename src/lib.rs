@@ -17,9 +17,9 @@ mod panic_guard {
     fn panic(_: &PanicInfo) -> ! {
         // Intentionally undefined: any surviving call must fail the final link.
         unsafe extern "C" {
-            fn ERROR_tekmar_482_firmware_contains_a_reachable_panic() -> !;
+            fn ERROR_tekmar_tn4_firmware_contains_a_reachable_panic() -> !;
         }
-        unsafe { ERROR_tekmar_482_firmware_contains_a_reachable_panic() }
+        unsafe { ERROR_tekmar_tn4_firmware_contains_a_reachable_panic() }
     }
 }
 

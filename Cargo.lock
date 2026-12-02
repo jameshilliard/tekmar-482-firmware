@@ -314,7 +314,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tekmar-482-firmware"
+name = "tekmar-tn4-firmware"
 version = "0.1.0"
 dependencies = [
  "critical-section",

@@ -1,9 +1,9 @@
 //! Bounded binary UART records. Only an unstarted record may be displaced.
 use super::{lpc2146::uart0, write};
-use tekmar_482_firmware::diagnostics::errors::{ErrorBook, HostError, LineError};
-use tekmar_482_firmware::tn4::{MAX_BYTES, PORT_COUNT};
-use tekmar_482_firmware::tpck;
-use tekmar_482_firmware::trpc::MAX_REPLY_BYTES;
+use tekmar_tn4_firmware::diagnostics::errors::{ErrorBook, HostError, LineError};
+use tekmar_tn4_firmware::tn4::{MAX_BYTES, PORT_COUNT};
+use tekmar_tn4_firmware::tpck;
+use tekmar_tn4_firmware::trpc::MAX_REPLY_BYTES;
 const REPORT_WATERMARK: usize = 2;
 const RX_WATERMARK: usize = 6;
 const COMMAND_WATERMARK: usize = 8;

@@ -8,9 +8,9 @@ use super::{
     },
     read, write,
 };
-use tekmar_482_firmware::hardware::BOARD;
-use tekmar_482_firmware::onboard_test::{Notice, OnboardTest, PanelInputs, PanelNotices};
-use tekmar_482_firmware::tn4::PORT_COUNT;
+use tekmar_tn4_firmware::hardware::BOARD;
+use tekmar_tn4_firmware::onboard_test::{Notice, OnboardTest, PanelInputs, PanelNotices};
+use tekmar_tn4_firmware::tn4::PORT_COUNT;
 
 const SCS: usize = super::lpc2146::gpio::SYSTEM_CONTROLS;
 const PINSEL2: usize = 0xe002_c014;
@@ -197,7 +197,7 @@ impl Panel {
         self.boot & DIP_INPUT != 0
     }
 
-    pub fn report(&self) -> [u8; tekmar_482_firmware::diagnostics::PANEL_BYTES] {
+    pub fn report(&self) -> [u8; tekmar_tn4_firmware::diagnostics::PANEL_BYTES] {
         let pin_state = !read(FIO1 + PIN);
         let mut actual = 0;
         for (i, pin) in PINS.iter().enumerate() {
@@ -205,7 +205,7 @@ impl Panel {
                 actual |= 1 << i;
             }
         }
-        tekmar_482_firmware::diagnostics::panel(
+        tekmar_tn4_firmware::diagnostics::panel(
             [u32::from(self.boot), u32::from(self.inputs.stable())],
             [self.presses, self.dip_changes],
             [

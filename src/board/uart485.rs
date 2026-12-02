@@ -8,7 +8,7 @@ use super::{
 };
 use embassy_futures::yield_now;
 use heapless::Deque;
-use tekmar_482_firmware::{
+use tekmar_tn4_firmware::{
     tpck::{
         Encoder, Header, TRPC,
         host485::{Host, Input, PrivateAction, classify},

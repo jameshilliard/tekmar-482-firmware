@@ -5,14 +5,14 @@ use super::super::panel::Panel;
 use super::super::transmit::{Attempt, LineDriver};
 use super::{CCR, Capture, CaptureInput, INPUTS, IR, TC, TIMERS, next_edge_flags, read, write};
 use core::mem::MaybeUninit;
-use tekmar_482_firmware::diagnostics::errors::{ALL_SOURCES, ErrorBook, HostError, LineError};
-use tekmar_482_firmware::diagnostics::timing::LinkTiming;
-use tekmar_482_firmware::tn4::{ALL_PORTS_MASK, LAST_PORT, MAX_BYTES, PORT_COUNT};
-use tekmar_482_firmware::tpck::{capture, raw, trace};
+use tekmar_tn4_firmware::diagnostics::errors::{ALL_SOURCES, ErrorBook, HostError, LineError};
+use tekmar_tn4_firmware::diagnostics::timing::LinkTiming;
+use tekmar_tn4_firmware::tn4::{ALL_PORTS_MASK, LAST_PORT, MAX_BYTES, PORT_COUNT};
+use tekmar_tn4_firmware::tpck::{capture, raw, trace};
 const MOVE_QUEUE_CAPACITY: usize = 128;
 use embassy_futures::yield_now;
-use tekmar_482_firmware::uptime::Uptime;
-use tekmar_482_firmware::{
+use tekmar_tn4_firmware::uptime::Uptime;
+use tekmar_tn4_firmware::{
     diagnostics,
     inventory::{AddressMove, Answer, BlockProbe, Broadcast, Inventory, LineProbe},
     normal_read::{NormalOperation, outcome_byte},

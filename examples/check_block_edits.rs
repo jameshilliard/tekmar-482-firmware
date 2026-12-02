@@ -1,6 +1,6 @@
 //! Host-side oracle runner: exercise the actual firmware implementation, without a bus.
 use std::io::{self, BufRead};
-use tekmar_482_firmware::{
+use tekmar_tn4_firmware::{
     normal_read::NormalOperation,
     tn4::tx::{Outcome, Request},
     trpc::method,

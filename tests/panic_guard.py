@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-SENTINEL = "undefined symbol: ERROR_tekmar_482_firmware_contains_a_reachable_panic"
+SENTINEL = "undefined symbol: ERROR_tekmar_tn4_firmware_contains_a_reachable_panic"
 
 
 def rejected(command: list[str], diagnostic: str) -> None:

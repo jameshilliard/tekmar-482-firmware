@@ -28,7 +28,7 @@ pub const DEVICE_TYPE: u32 = 0x197;
 pub const DEVICE_VERSION: u32 = 0x19f;
 pub const DATE_TIME: u32 = 0x1a7;
 
-// Custom 482 bridge extension, not present in vendor firmware.
+// Custom bridge extension, not present in vendor firmware.
 pub const BRIDGE_CAPABILITIES: u32 = 0x544b_f001;
 pub const SET_BRIDGE_MODE: u32 = 0x544b_f002;
 pub const PORT_DROPS: u32 = 0x544b_f003;

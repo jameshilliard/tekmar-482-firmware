@@ -1,7 +1,7 @@
 use super::{PINSEL0, lpc2146::gpio, read, write};
-use tekmar_482_firmware::diagnostics::errors::{ErrorBook, LineError};
-use tekmar_482_firmware::tn4::PORT_COUNT;
-use tekmar_482_firmware::tn4::tx::{Action, Mode, Outcome, Request, Sender};
+use tekmar_tn4_firmware::diagnostics::errors::{ErrorBook, LineError};
+use tekmar_tn4_firmware::tn4::PORT_COUNT;
+use tekmar_tn4_firmware::tn4::tx::{Action, Mode, Outcome, Request, Sender};
 
 const FIO: usize = gpio::FIO0;
 const MASK: usize = FIO + gpio::MASK;

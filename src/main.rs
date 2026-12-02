@@ -97,7 +97,7 @@ mod board {
     }
 
     #[cfg(not(feature = "485"))]
-    use tekmar_482_firmware::diagnostics::errors::{ErrorBook, HostError};
+    use tekmar_tn4_firmware::diagnostics::errors::{ErrorBook, HostError};
 
     #[cfg(not(feature = "485"))]
     #[derive(Default)]

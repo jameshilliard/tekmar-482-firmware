@@ -1,7 +1,7 @@
 RELEASE_BOARDS := 482-early 482-late
 FLASH_BOARDS := $(RELEASE_BOARDS) 485
 BOARD ?= 482-late
-ELF := thumbv4t-none-eabi/release/tekmar-482-firmware
+ELF := thumbv4t-none-eabi/release/tekmar-tn4-firmware
 IMAGES := target/images
 RAM_ELF := target/ram/$(BOARD)
 OBJCOPY ?= arm-none-eabi-objcopy
