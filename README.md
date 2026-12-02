@@ -28,14 +28,19 @@ The release profile uses `opt-level = "s"`, full LTO and a single codegen
 unit. Compare **revision-stamped binaries** when tuning:
 `"s"` currently produces a smaller image than `"z"` on the pinned toolchain.
 Debug information stays in the ELF, not in the binary loaded on the device.
-`make image` alone builds the ELF, binary and Intel HEX under
-`target/thumbv4t-none-eabi/release/tekmar-482-firmware{,.bin,.hex}`. The linker
+`make image` builds both profiles under `target/images/`: `482-early` and
+`482-late` (ELF, `.bin` and `.hex` each). To build only one, use
+`make image-482-early` or `make image-482-late`. The linker
 limits flash to the first 64 KiB. The build checks the LPC vector checksum,
 ARM entry addresses, code read protection word, size and HEX round trip.
-`make check` exercises the parser and runs that flash image at both 9600
+`make check` exercises the parser and runs each flash image at both 9600
 and 187500 baud in the emulator. It tests all five capture/TX paths, UART
 backpressure, panel deadlines, stack headroom and the handoff to ROM.
 Neither compilation nor emulation writes a physical device.
+
+There is also a [485 UART bring-up image](docs/485-uart.md).
+`make check-485-uart` builds and emulates it in SRAM. It is not a flash
+target or a replacement for the 485's stock bus controller.
 
 **No target executable may contain a reachable Rust panic.** The board
 linker requires the shared bare-metal panic handler, which calls an
@@ -88,8 +93,8 @@ and address changes are applied before a queued transmission can start.
 
 `make check-ram` optionally builds and emulates an SRAM-linked image at
 `0x40001000` while the firmware fits its 24 KiB region. This is not a CI or
-release requirement. `make ram-trial` only builds it. Its binary is under
-`target/ram-trial/thumbv4t-none-eabi/release/`.
+release requirement. `make ram-trial BOARD=482-late` only builds it.
+Choose the matching board; output is `target/ram/<board>.bin`.
 This is **not a flash image**. On an unprotected part, after verifying a backup,
 ISP can write the binary to RAM, read it back for comparison, and use Go in ARM
 mode at `0x40001000`. This exercises the protocol on real hardware without any
@@ -106,7 +111,7 @@ erases or programs the device.
 
 After the backup finishes successfully, the ROM remains synchronized at 9600
 with echo off. In that same session (no power cycle), run
-`uv run --script tools/ram_trial.py PORT target/ram-trial/thumbv4t-none-eabi/release/tekmar-482-firmware.bin`.
+`uv run --script tools/ram_trial.py --board 482-late PORT target/ram/482-late.bin`.
 The helper rejects flash-linked images, checks the part ID, uploads to SRAM
 only, reads it back, and runs the verified bytes. It checks the application
 identity, requests ISP and checks the part ID again in the new ROM session.

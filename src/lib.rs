@@ -24,6 +24,7 @@ mod panic_guard {
 }
 
 pub mod diagnostics;
+pub mod hardware;
 pub mod inventory;
 pub mod normal_read;
 pub mod onboard_test;

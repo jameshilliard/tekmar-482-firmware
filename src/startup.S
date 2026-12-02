@@ -49,8 +49,9 @@ _start:
 2:  cmp r1, r2
     strlo r3, [r1], #4
     blo 2b
-    ldr r0, =firmware_main
-    bx r0
+    ldr r0, =BOOT_EXECUTOR
+    ldr r1, =firmware_main
+    bx r1
 .size _start, .-_start
 
 /* Thumb-1 has no CPSR access. These leaves return to either instruction set. */

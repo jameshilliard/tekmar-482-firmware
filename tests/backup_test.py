@@ -16,6 +16,7 @@ from unittest.mock import call, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import backup
 import ram_trial
+from firmware_info import FirmwareTarget
 
 
 class Transcript:
@@ -80,7 +81,9 @@ class BackupTest(unittest.IsolatedAsyncioTestCase):
         ram = image(ram_trial.BASE)
         untouched = Transcript([])
         with self.assertRaises(ValueError):
-            await ram_trial.start_image(untouched, image(0))
+            await ram_trial.start_image(untouched, image(0), FirmwareTarget.LATE_482.value)
+        with self.assertRaises(ValueError):
+            await ram_trial.start_image(untouched, ram, FirmwareTarget.EARLY_482.value)
         self.assertEqual(untouched.sent, [])
 
         padded = ram + bytes(-len(ram) % 4)
@@ -94,10 +97,10 @@ class BackupTest(unittest.IsolatedAsyncioTestCase):
             with patch.object(ram_trial, "read_page", side_effect=pages):
                 if readback != padded:
                     with self.assertRaisesRegex(RuntimeError, "readback differs"):
-                        await ram_trial.start_image(port, ram)
+                        await ram_trial.start_image(port, ram, FirmwareTarget.LATE_482.value)
                     self.assertFalse(any(x.startswith((b"U ", b"G ")) for x in port.sent))
                 else:
-                    await ram_trial.start_image(port, ram)
+                    await ram_trial.start_image(port, ram, FirmwareTarget.LATE_482.value)
                     self.assertEqual(port.sent[-2:], [b"U 23130\r\n", b"G 1073745920 A\r\n"])
 
     async def test_failed_trial_verifies_restarted_dev_firmware(self):
@@ -116,9 +119,10 @@ class BackupTest(unittest.IsolatedAsyncioTestCase):
               patch.object(ram_trial, "start_image"), patch.object(ram_trial, "synchronize"),
               patch.object(ram_trial.asyncio, "sleep"), patch.object(ram_trial, "request") as request):
             with self.assertRaisesRegex(ValueError, "bench failed"):
-                async with ram_trial.trial("test-port", b"ram", True):
+                async with ram_trial.trial("test-port", b"ram", True, FirmwareTarget.LATE_482):
                     raise ValueError("bench failed")
-        self.assertEqual(request.await_args_list, [call(first, True), call(first, True), call(second, False)])
+        self.assertEqual(request.await_args_list, [call(first, True, target=FirmwareTarget.LATE_482),
+                                                 call(first, True), call(second, False)])
         self.assertEqual(first.sent, [b"U 23130\r\n", b"G 0 A\r\n"])
 
 

@@ -76,13 +76,40 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, err)
         self.assertIn(b"model 482, profile 2, unversioned", out)
 
+    def test_uart_only_management_requires_the_485_identity(self):
+        for model, accepted in [(485, True), (482, False)]:
+            with self.subTest(model=model):
+                master, proc = self.start_helper("enter-isp")
+                self.exchange(master, 1, bytes([7, 0, 0, 2]))
+                self.exchange(master, 4, struct.pack("<8sHH40s", b"TEKMARFW", model, 1, b"unversioned"))
+                if accepted:
+                    self.exchange(master, 5, b"", update=True)
+                out, err = proc.communicate(timeout=3)
+                self.assertEqual(proc.returncode == 0, accepted, out + err)
+                self.assertFalse(select.select([master], [], [], 0)[0])
+        master, proc = self.start_helper("probe")
+        self.exchange(master, 1, bytes([7, 0, 0, 2]))
+        proc.communicate(timeout=3)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(select.select([master], [], [], 0)[0])
+
     def panel_check(self, which, states):
         master, proc = self.start_helper("panel", "--check-input", which, "--seconds", "5")
         self.capabilities(master)
+        self.exchange(master, 4, struct.pack("<8sHH40s", b"TEKMARFW", 482, 2, b"unversioned"))
         for state in states:
             self.exchange(master, 7, struct.pack("<2I2Q3I", *state))
         out, err = proc.communicate(timeout=2)
         return proc.returncode, out + err
+
+    def test_early_482_rejects_a_physical_dip_test_before_polling(self):
+        master, proc = self.start_helper("panel", "--check-input", "dip", "--seconds", "5")
+        self.capabilities(master)
+        self.exchange(master, 4, struct.pack("<8sHH40s", b"TEKMARFW", 482, 1, b"unversioned"))
+        out, err = proc.communicate(timeout=3)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn(b"no reporting DIP", out + err)
+        self.assertFalse(select.select([master], [], [], 0)[0])
 
     def test_observed_button_requires_press_release_and_indicator(self):
         base = PanelState(1, 1, (1 << 32) - 1, 2, 7, 7, 0)

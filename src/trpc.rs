@@ -42,8 +42,6 @@ const FEATURE_NORMAL_STAGE_COMMAND: u16 = 1 << 15;
 const FEATURE_NORMAL_SERVICE_FRAME: u32 = 1 << 16;
 const HEADER_BYTES: usize = 1 + size_of::<u32>();
 const IMAGE_MAGIC: &[u8; 8] = b"TEKMARFW";
-const GATEWAY_MODEL: u16 = 482;
-const LATE_482_PROFILE: u16 = 2;
 const GIT_REVISION_BYTES: usize = 40;
 const IMAGE_INFO_BYTES: usize = IMAGE_MAGIC.len() + 2 * size_of::<u16>() + GIT_REVISION_BYTES;
 pub const MAX_REPLY_BYTES: usize = HEADER_BYTES + crate::normal_read::MAX_RESULT;
@@ -84,9 +82,10 @@ static FIRMWARE_INFO: [u8; IMAGE_INFO_BYTES] = {
     let (magic, target) = field.split_at_mut(IMAGE_MAGIC.len());
     magic.copy_from_slice(IMAGE_MAGIC);
     let (model, rest) = target.split_at_mut(size_of::<u16>());
-    model.copy_from_slice(&GATEWAY_MODEL.to_le_bytes());
+    let (model_id, profile_id) = crate::hardware::BOARD.identity();
+    model.copy_from_slice(&model_id.to_le_bytes());
     let (profile, text) = rest.split_at_mut(size_of::<u16>());
-    profile.copy_from_slice(&LATE_482_PROFILE.to_le_bytes());
+    profile.copy_from_slice(&profile_id.to_le_bytes());
     text.split_at_mut(env!("TEKMAR_BUILD_REVISION").len())
         .0
         .copy_from_slice(env!("TEKMAR_BUILD_REVISION").as_bytes());
@@ -119,7 +118,7 @@ impl Reply {
     }
 
     #[inline(never)]
-    fn new(service: u8, method: u32, body: &[u8]) -> Self {
+    pub(crate) fn new(service: u8, method: u32, body: &[u8]) -> Self {
         let [a, b, c, d] = method.to_le_bytes();
         let mut reply = Self {
             bytes: heapless::Vec::from_array([service, a, b, c, d]),
@@ -235,6 +234,20 @@ impl<'a> Call<'a> {
             _ => return None,
         };
         Some(reply)
+    }
+
+    /// Identification and ROM handoff only; the 485 SRAM trial owns no buses.
+    #[cfg(feature = "485-uart-trial")]
+    pub fn uart_trial(&self) -> Option<Reply> {
+        if let Some(version) = GatewayVersion::from_method(self.method) {
+            return (self.service == REQUEST && matches!(self.body.len(), 0 | 2))
+                .then(|| self.ok(&version.word()));
+        }
+        if self.method == BRIDGE_CAPABILITIES && self.service == REQUEST && self.body.is_empty() {
+            return Some(self.ok(&[BRIDGE_VERSION, 0, 0, FEATURE_ROM_UPDATE]));
+        }
+        self.management(false, false)
+            .or_else(|| Some(self.unsupported()))
     }
 }
 

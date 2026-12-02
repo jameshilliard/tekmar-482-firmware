@@ -20,8 +20,10 @@ UART0 uses P0.0 (TXD0) and P0.1 (RXD0) independently of these pins.
 The archived J1196C firmware for early 482 lots uses the same five RX/TX
 pin pairs, but configures P0.7 as an output and samples only the Test button
 on P0.14. Its reporting state starts off. The J1196J firmware instead reads
-P0.7 as an active-low reporting DIP at boot. The custom image targets the
-latter board. A low reading is not a reliable way to identify the board.
+P0.7 as an active-low reporting DIP at boot. The `482-early` image starts
+reporting off and leaves that pin alone. The `482-late` image honors the
+DIP. Both implement the same tHA protocol and software ReportingState
+control. A low reading is not a reliable way to identify the board.
 See the [vendor's lot compatibility notice](https://www.watts.com/our-story/brands/tekmar/482firmware).
 
 ## Passive probe
@@ -46,7 +48,7 @@ SRAM trial of a build that still fits the 24 KiB window:
 ```sh
 make ram-trial
 uv run --script tools/ram_trial.py "$PORT" \
-  target/ram-trial/thumbv4t-none-eabi/release/tekmar-482-firmware.bin \
+  --board 482-late target/ram/482-late.bin \
   --from-app --frames 60
 ```
 

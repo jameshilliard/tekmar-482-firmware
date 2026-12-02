@@ -10,6 +10,10 @@ core::arch::global_asm!(
     options(raw)
 );
 
+// Reset passes this symbol to firmware_main; the link-only control needs no executor.
+#[unsafe(no_mangle)]
+static BOOT_EXECUTOR: u8 = 0;
+
 #[unsafe(no_mangle)]
 extern "C" fn firmware_main() -> ! {
     loop {

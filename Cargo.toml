@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 
 [features]
+default = ["482-late"]
+482-early = []
+482-late = []
+485-uart-trial = ["ram-trial"]
 ram-trial = []
 
 [dependencies]

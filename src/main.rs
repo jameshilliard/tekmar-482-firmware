@@ -5,14 +5,29 @@ use core::{arch::global_asm, ptr};
 
 global_asm!(include_str!("startup.S"), options(raw));
 mod runtime;
+#[cfg(feature = "485-uart-trial")]
+use board::bringup485 as application;
+#[cfg(not(feature = "485-uart-trial"))]
+use board::probe as application;
 
 mod board {
     use super::ptr;
+    #[cfg(not(feature = "485-uart-trial"))]
     pub(super) mod baud;
+    #[cfg(feature = "485-uart-trial")]
+    pub(crate) mod bringup485;
+    #[cfg_attr(
+        feature = "485-uart-trial",
+        allow(dead_code, reason = "the SRAM trial uses only the UART registers")
+    )]
     mod lpc2146;
+    #[cfg(not(feature = "485-uart-trial"))]
     mod output;
+    #[cfg(not(feature = "485-uart-trial"))]
     pub mod panel;
+    #[cfg(not(feature = "485-uart-trial"))]
     pub mod probe;
+    #[cfg(not(feature = "485-uart-trial"))]
     mod transmit;
 
     const MAMCR: usize = 0xe01f_c000;
@@ -79,13 +94,16 @@ mod board {
         write(uart0::TER, uart0::TX_ENABLE);
     }
 
+    #[cfg(not(feature = "485-uart-trial"))]
     use tekmar_482_firmware::diagnostics::errors::{ErrorBook, HostError};
 
+    #[cfg(not(feature = "485-uart-trial"))]
     #[derive(Default)]
     struct UartRx {
         damaged: bool,
     }
 
+    #[cfg(not(feature = "485-uart-trial"))]
     impl UartRx {
         // LSR clears receive error flags even when read just to check TX readiness.
         fn status(&mut self, errors: &mut ErrorBook, ms: u32) -> u32 {
@@ -135,13 +153,15 @@ unsafe fn reset_resource<T>(storage: *mut T) -> &'static mut T {
     unsafe { &mut *storage }
 }
 
-/// # Safety
-/// Called only by the reset vector after RAM initialization, with IRQ/FIQ masked.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn firmware_main() -> ! {
-    static mut EXECUTOR: runtime::BootExecutor = runtime::BootExecutor::EMPTY;
+static mut BOOT_EXECUTOR: runtime::BootExecutor = runtime::BootExecutor::EMPTY;
+
+/// # Safety
+/// Reset passes exclusive ownership of BOOT_EXECUTOR after RAM initialization.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn firmware_main(executor: &'static mut runtime::BootExecutor) -> ! {
     board::init();
     // Reset transfers exclusive ownership; neither resource can be taken again
     // by safe Rust. The large objects stay in their linker-assigned RAM banks.
-    unsafe { reset_resource(&raw mut EXECUTOR).start(board::probe::BootResources::from_reset()) }
+    executor.start(unsafe { application::BootResources::from_reset() })
 }

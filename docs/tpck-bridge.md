@@ -97,9 +97,11 @@ At flash address `0x100`: eight ASCII bytes `TEKMARFW`, model u16 LE,
 hardware profile u16 LE, and 40 ASCII lowercase Git hex digits.
 An unstamped build uses `unversioned` followed by 29 zero bytes.
 With the ROM synchronized, `R 256 52` reads the same bytes without unlocking.
-The supported 482 target encodes as `e2 01 02 00`: model 482, profile 2
-(Reporting DIP, lots 11663 and later). Profile 1 denotes early 482 boards;
-this project does not currently produce that image or a 485 image. The
+Both shipped images use model 482. Profile 1 (`e2 01 01 00`, `482-early`)
+is for lots 6662 through 11474; reporting starts off and P0.7 is unused.
+Profile 2 (`e2 01 02 00`, `482-late`) reads the reporting DIP on lots
+11663 and later. The vendor does not classify the intervening lots.
+No 485 image is qualified for installation. The
 record identifies the installed image's intended hardware, not a silicon
 board identifier. A Git revision alone cannot select a target.
 

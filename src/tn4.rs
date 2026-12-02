@@ -44,7 +44,7 @@ pub const NODE_SHIFT: u32 = 6;
 pub const NODE_MASK: u8 = 0x1f;
 pub const PRIORITY_CLASS_ONE: u32 = 1 << 30;
 
-fn frame_len(last_header_byte: u8) -> usize {
+pub(crate) fn frame_len(last_header_byte: u8) -> usize {
     HEADER_BYTES + usize::from(last_header_byte & PAYLOAD_MASK)
 }
 

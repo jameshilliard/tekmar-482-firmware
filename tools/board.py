@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from bridge_diagnostics import CAPTURE_COUNTERS, MAX_COUNTER, PANEL, PORT_DROPS, WIRE_VERSION
-from firmware_info import FirmwareInfo
+from firmware_info import FirmwareInfo, FirmwareTarget
 from frames import LOCAL_ECHO, describe, encode
 from port import connect
 
@@ -117,9 +117,13 @@ async def check_panel_input(port, initial, which, seconds):
 
 async def panel(port, test=False, *, check_input=None, seconds=60):
     await identify(port)
+    target = FirmwareTarget(FirmwareInfo.decode(await call(port, 4)).target)
+    if check_input == "dip" and target is FirmwareTarget.EARLY_482:
+        raise RuntimeError("the early 482 has no reporting DIP")
     state = await panel_state(port)
-    print(f"panel: DIP at boot={state.boot & 1} now={state.inputs & 1} "
-          f"test_button={state.inputs >> 1} presses={state.presses} DIP_changes={state.changes} "
+    dip = (f"DIP at boot={state.boot & 1} now={state.inputs & 1} DIP_changes={state.changes}"
+           if target is FirmwareTarget.LATE_482 else "no reporting DIP")
+    print(f"panel: {dip} test_button={state.inputs >> 1} presses={state.presses} "
           f"LED_pin_mask=0x{state.pins:02x}")
     if check_input is not None:
         await check_panel_input(port, state, check_input, seconds)
@@ -142,7 +146,7 @@ async def panel(port, test=False, *, check_input=None, seconds=60):
     print("LED GPIO readback passed: bus 0, 1, 2, 3, 4, Test.")
 
 
-async def identify(port):
+async def identify(port, *, allow_uart_trial=False):
     port.decoder.strict = False
     try:
         for _ in range(5):
@@ -155,7 +159,8 @@ async def identify(port):
             caps = await call(port, 1)
     finally:
         port.decoder.strict = True
-    if len(caps) < 4 or caps[1] > 1 or caps[2] != 5:
+    trial = allow_uart_trial and caps == bytes((WIRE_VERSION, 0, 0, 2))
+    if len(caps) < 4 or caps[1] > 1 or (caps[2] != 5 and not trial):
         raise RuntimeError("missing binary bridge capabilities")
     if caps[0] != WIRE_VERSION:
         raise RuntimeError(f"unsupported custom bridge wire version {caps[0]}; expected {WIRE_VERSION}")
@@ -170,10 +175,15 @@ async def set_mode(port, mode, *, extensions=False, receive=None):
     port.decoder.literal_header = bool(mode)
 
 
-async def request(port, enter_isp):
-    caps = await identify(port)
-    if not enter_isp:
+async def request(port, enter_isp, *, target=None):
+    caps = await identify(port, allow_uart_trial=True)
+    if not enter_isp or target is not None or caps[2] == 0:
         info = FirmwareInfo.decode(await call(port, 4))
+        if caps[2] == 0 and info.target != (485, 1):
+            raise RuntimeError("unexpected UART trial identity")
+        if target is not None and info.target != target.value:
+            raise RuntimeError("running firmware and requested board do not match")
+    if not enter_isp:
         print(f"Firmware build: model {info.model}, profile {info.profile}, {info.revision or 'unversioned'}")
         return
     if not caps[3] & 2 or await call(port, 5, update=True):

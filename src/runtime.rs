@@ -1,5 +1,5 @@
 //! One Embassy spin executor and one permanently allocated initial task.
-use crate::board::probe::{BootResources, run};
+use crate::application::{BootResources, run};
 use core::{future::Future, mem::MaybeUninit};
 use embassy_executor::{Executor, Spawner, raw::TaskStorage};
 

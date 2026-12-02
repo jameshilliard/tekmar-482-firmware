@@ -8,13 +8,19 @@ use super::{
     },
     read, write,
 };
+use tekmar_482_firmware::hardware::BOARD;
 use tekmar_482_firmware::onboard_test::{Notice, OnboardTest, PanelInputs, PanelNotices};
 use tekmar_482_firmware::tn4::PORT_COUNT;
 
 const SCS: usize = 0xe01f_c1a0;
 const PINSEL2: usize = 0xe002_c014;
 const FAST_GPIO_BOTH_PORTS: u32 = 3;
-const DIP_BUTTON_MUX: u32 = (3 << 14) | (3 << 28);
+const PANEL_INPUT_MUX: u32 = (3 << 28)
+    | if BOARD.has_reporting_dip() {
+        3 << 14
+    } else {
+        0
+    };
 const TRACE_ENABLE: u32 = 1 << 3;
 pub(super) const DIP_INPUT: u8 = 1;
 const TEST_INPUT: u8 = 1 << 1;
@@ -23,7 +29,14 @@ const ALL_LEDS: u8 = (1 << LED_COUNT) - 1;
 const ACTIVITY_HOLD_US: u32 = 60_000_000;
 const PWM_OUTPUT_CONTROL: usize = 0x4c;
 const BUTTON: u32 = 1 << 14;
-const DIP: u32 = 1 << 7;
+// Do not claim, drive, or interpret P0.7 on early boards.
+const DIP_PIN: u32 = 1 << 7;
+const PANEL_PINS: u32 = BUTTON
+    | if BOARD.has_reporting_dip() {
+        DIP_PIN
+    } else {
+        0
+    };
 const PINS: [u32; LED_COUNT] = [22, 21, 18, 23, 25, 16];
 const PWM: usize = 0xe001_4000;
 const PWM_POWER: u32 = 1 << 5;
@@ -41,7 +54,7 @@ fn pins(logical: u8) -> u32 {
 
 fn inputs() -> u8 {
     let low = !read(FIO0 + PIN);
-    u8::from(low & DIP != 0) | (u8::from(low & BUTTON != 0) << 1)
+    u8::from(BOARD.has_reporting_dip() && low & DIP_PIN != 0) | (u8::from(low & BUTTON != 0) << 1)
 }
 
 pub(crate) fn now() -> u32 {
@@ -79,9 +92,9 @@ impl Panel {
         let saved_dir1 = read(FIO1);
         let saved_mask0 = read(FIO0 + MASK);
         let saved_mask1 = read(FIO1 + MASK);
-        write(FIO0, saved_dir0 & !(DIP | BUTTON));
-        write(PINSEL0, read(PINSEL0) & !DIP_BUTTON_MUX);
-        write(FIO0 + MASK, read(FIO0 + MASK) & !(DIP | BUTTON));
+        write(FIO0, saved_dir0 & !PANEL_PINS);
+        write(PINSEL0, read(PINSEL0) & !PANEL_INPUT_MUX);
+        write(FIO0 + MASK, read(FIO0 + MASK) & !PANEL_PINS);
         let leds = pins(ALL_LEDS);
         write(FIO1 + MASK, read(FIO1 + MASK) & !leds);
         write(FIO1 + SET, leds); // preload inactive before enabling GPIO output
@@ -220,7 +233,7 @@ impl Panel {
         write(PINSEL0, self.saved_mux);
         write(
             FIO0,
-            (read(FIO0) & !(DIP | BUTTON)) | (self.saved_dir0 & (DIP | BUTTON)),
+            (read(FIO0) & !PANEL_PINS) | (self.saved_dir0 & PANEL_PINS),
         );
         // The ROM autobaud routine must regain the GPIO interface it started with.
         write(SCS, self.saved_scs);

@@ -18,6 +18,7 @@ from unicorn.arm_const import UC_ARM_REG_R0
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from frames import Decoder, encode
+from firmware_info import TARGETS_BY_NAME, FirmwareTarget
 
 PORTS = [(4, 0, 1, 28), (11, 1, 1, 13), (6, 0, 2, 22), (10, 1, 0, 8), (2, 0, 0, 29)]
 TRACE_BURST = 2 * len(PORTS)
@@ -95,7 +96,7 @@ def protected_bits(body):
     return wire
 
 
-def run(path, ram, fast=False, *, normal_reads=False, client_script=None, baud_trial=False):
+def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None, baud_trial=False):
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     base = 0x40001000 if ram else 0
     if not ram:
@@ -129,8 +130,18 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None, baud_t
     connect_at = None
     actual = []
     timers = [{}, {}]
-    button = 1 << 14
-    gpio = {0: 0, 0x10: 0, 0x14: 2 | button, 0x20: 0, 0x30: 0, 0x34: 0}
+    button, dip = 1 << 14, 1 << 7
+    has_dip = board is FirmwareTarget.LATE_482
+    saved_p07 = 0 if has_dip else dip
+    if not has_dip:
+        # Non-default direction, mask and mux must remain owned by the caller.
+        cpu.mem_write(0xE002C000, struct.pack("<I", 3 << 14))
+        def check_mux(uc, access, addr, size, value, user):
+            assert value & (3 << 14) == 3 << 14
+        cpu.hook_add(UC_HOOK_MEM_WRITE, check_mux, begin=0xE002C000, end=0xE002C000)
+    gpio = {0: saved_p07, 0x10: saved_p07, 0x14: 2 | button | (dip if fast else 0),
+            0x20: 0, 0x30: 0, 0x34: 0}
+    boot_reporting_check = None
     pins = 0
     clock = 0
     uptime_offset = 0
@@ -282,6 +293,8 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None, baud_t
 
     def gpio_write(uc, off, size, value, data):
         nonlocal pins, phase, inventory_at, jump_at, trace_resume, miss_released
+        if not has_dip and off in (0, 0x10):
+            assert value & dip
         if off in (0x18, 0x1C, 0):
             for p, exchange in enumerate(exchanges):
                 tx = 1 << PORTS[p][3]
@@ -695,6 +708,7 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None, baud_t
             telemetry_capture()
 
     def reply(kind, data):
+        nonlocal boot_reporting_check
         nonlocal uart_rx_fault, boot_port_checked
         nonlocal trace_resume, trace_check_at
         nonlocal phase, overlap, raw_mode, raw_ack_mask, uptime_offset, retry_isp_at, base_finish_at
@@ -728,6 +742,16 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None, baud_t
             if method == 0x544BF004:
                 line_progress()
                 if not normal_reads:
+                    boot_reporting_check = "read"
+                    call(0x10f, b"\0")
+            elif method == 0x10f and boot_reporting_check is not None:
+                if boot_reporting_check == "read":
+                    assert data[0] == 4 and data[5:] == bytes([has_dip and not fast])
+                    boot_reporting_check = "enable"
+                    call(0x10f, b"\x01", True)
+                else:
+                    assert data[0] == 3 and data[5:] == b"\x01"
+                    boot_reporting_check = None
                     extension(0x14)
                     extension(12)
                     extension(12, bytes.fromhex("0584"))
@@ -1012,11 +1036,14 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None, baud_t
                 # Neither version Update produced a NullMethod or Response:Update.
                 assert actual[-2][1] == bytes.fromhex("0497010000030082830100")
                 phase = "panel-button"
+                gpio[0x14] &= ~dip
                 gpio[0x14] &= ~button
             elif method == 0x187 and data[0] == 2:
                 assert phase == "panel-button" and data[5:] == bytes(2)
                 gpio[0x14] |= button
-                phase = "panel-dip"
+                phase = "panel-dip" if has_dip else "panel-effective"
+                if not has_dip:
+                    call(0x10f, b"\0")
             elif method == 0x10f and data[0] == 2:
                 assert phase == "panel-dip" and data[5:] == b"\x01"
                 assert not gpio[0x34] & (1 << 16)  # active-low Test lamp
@@ -1258,8 +1285,10 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None, baud_t
                 extension(12, b"\0", True)
                 extension(7)
             elif method == 0x544BF007:
-                _, inputs, presses, _, _, _, sweep = struct.unpack("<2I2Q3I", data[5:])
-                assert presses == 4 and inputs == 1 and not sweep
+                boot, inputs, presses, changes, _, _, sweep = struct.unpack("<2I2Q3I", data[5:])
+                assert (boot, inputs, presses, changes, sweep) == (
+                    int(has_dip and not fast), int(has_dip), 4, int(has_dip and fast), 0
+                ), (boot, inputs, presses, changes, sweep)
                 assert (6, bytes.fromhex("0406f04b54 87010000 03")) in actual
                 # Request ISP *during* the resulting flag at either UART rate.
                 phase = "await-isp-flag"
@@ -1541,7 +1570,7 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None, baud_t
         assert struct.unpack("<I", uc.mem_read(0xE01FC0C4, 4))[0] & (1 << 31)
         assert uc.mem_read(uc.reg_read(UC_ARM_REG_R0), 4) == struct.pack("<I", 57)
         assert uc.mem_read(0xE01FC080, 4) == bytes(4)
-        assert not gpio[0] and not gpio[0x20]
+        assert gpio[0] == saved_p07 and not gpio[0x20]
         assert all(not t[4] and not t[0x28] for t in timers)
         entered = True
         uc.emu_stop()
@@ -1591,7 +1620,7 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None, baud_t
         (
             6,
             bytes.fromhex("0404f04b54")
-            + b"TEKMARFW\xe2\x01\x02\0"
+            + b"TEKMARFW\xe2\x01" + (b"\x02\0" if has_dip else b"\x01\0")
             + os.getenv("TEKMAR_BUILD_REVISION", "unversioned").encode().ljust(40, b"\0"),
         )
     ]
@@ -1629,18 +1658,22 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--fast", action="store_true")
     parser.add_argument("--ram", action="store_true")
+    parser.add_argument("--board", choices=TARGETS_BY_NAME)
     parser.add_argument("--client-port", action="store_true", help="test UART step protocol on stdin/stdout")
     parser.add_argument("image", type=Path)
     args = parser.parse_args()
+    board = TARGETS_BY_NAME.get(args.board or args.image.stem)
+    if board is None:
+        parser.error("specify --board for an image with a nonstandard filename")
     if args.client_port:
         if args.fast or args.ram:
             parser.error("the client port uses the Flash image at startup UART speed")
         # One JSON array of [port, transmit-body hex, [reply, ...]],
         # where reply is body hex or [additional delay in ms, body hex],
         # followed by one UART input/output hex line per virtual-time step.
-        run(args.image, False, client_script=json.loads(sys.stdin.buffer.readline()))
+        run(args.image, False, board=board, client_script=json.loads(sys.stdin.buffer.readline()))
     else:
         if not args.fast and not args.ram:
-            run(args.image, False, baud_trial=True)
-        run(args.image, args.ram, args.fast)
-        run(args.image, args.ram, args.fast, normal_reads=True)
+            run(args.image, False, board=board, baud_trial=True)
+        run(args.image, args.ram, args.fast, board=board)
+        run(args.image, args.ram, args.fast, board=board, normal_reads=True)

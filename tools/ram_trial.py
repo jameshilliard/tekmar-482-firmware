@@ -13,13 +13,14 @@ from pathlib import Path
 from backup import check_part, expect, line, read_page, send, synchronize
 from board import echo_test, monitor, panel, probe, request
 from check_image import check
+from firmware_info import TARGETS_BY_NAME
 from port import connect
 
 BASE = 0x40001000
 
 
-async def start_image(port, image):
-    check(image, ram=True)
+async def start_image(port, image, target):
+    check(image, ram=True, target=target)
     image += bytes(-len(image) % 4)
     await check_part(port)
     await send(port, b"K")
@@ -48,16 +49,16 @@ async def start_image(port, image):
 
 
 @asynccontextmanager
-async def trial(path, image, from_app):
-    check(image, ram=True)
+async def trial(path, image, from_app, target):
+    check(image, ram=True, target=target.value)
     restarted = False
     try:
         async with connect(path) as port:
             if from_app:
-                await request(port, True)
+                await request(port, True, target=target)
                 await asyncio.sleep(0.1)
                 await synchronize(port)
-            await start_image(port, image)
+            await start_image(port, image, target.value)
             try:
                 await asyncio.sleep(0.1)
                 yield port
@@ -82,6 +83,7 @@ async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("port")
     parser.add_argument("ram_bin", type=Path)
+    parser.add_argument("--board", required=True, choices=TARGETS_BY_NAME, help="verified physical board")
     parser.add_argument("--probe", action="store_true", help="observe receiver inputs before returning to ISP")
     parser.add_argument("--echo-test", action="store_true",
                         help="transmit one no-target read request and verify the echo on each bus")
@@ -112,7 +114,7 @@ async def main():
     if args.ack_port is not None and (not args.frames or args.tx):
         parser.error("--ack-port requires --frames and cannot be combined with --tx")
     image = args.ram_bin.read_bytes()
-    async with trial(args.port, image, args.from_app) as port:
+    async with trial(args.port, image, args.from_app, TARGETS_BY_NAME[args.board]) as port:
         if args.panel_after:
             await asyncio.sleep(args.panel_after)
             await panel(port)
