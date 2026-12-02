@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from bridge_diagnostics import CAPTURE_COUNTERS, MAX_COUNTER, PANEL, PORT_DROPS, WIRE_VERSION
+from firmware_info import FirmwareInfo
 from frames import LOCAL_ECHO, describe, encode
 from port import connect
 
@@ -172,7 +173,8 @@ async def set_mode(port, mode, *, extensions=False, receive=None):
 async def request(port, enter_isp):
     caps = await identify(port)
     if not enter_isp:
-        print("Firmware build:", (await call(port, 4)).decode("ascii"))
+        info = FirmwareInfo.decode(await call(port, 4))
+        print(f"Firmware build: model {info.model}, profile {info.profile}, {info.revision or 'unversioned'}")
         return
     if not caps[3] & 2 or await call(port, 5, update=True):
         raise RuntimeError("firmware update handoff not acknowledged")

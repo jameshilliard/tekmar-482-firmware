@@ -68,10 +68,10 @@ the request body is empty. All integers are little endian.
 | --- | --- | --- |
 | 00000187 FirmwareRevision | Request, zero or two placeholder bytes | u16 numeric revision, 0 for this unnumbered custom image |
 | 0000018F ProtocolVersion | Request, zero or two placeholder bytes | u16 tHA protocol version, currently 3 |
-| 544BF001 BridgeCapabilities | Request | Three u8 values: version (6), mode (0 Normal, 1 Raw), port count (5). Remaining bytes are one little-endian feature bitmap: bit 0 Raw, 1 ROM update, 2 Normal trace, 3 error reporting, 4 Normal identity read, 5 traffic counters, 7 Normal status read, 9 Normal announcements, 10 Normal bitmap block reads and guarded edits, 11 ordered Normal trace loss notices, 12 Normal subnet discovery, 13 trace-ordered native operation results, 14 link timing, 15 Normal stage commands, 16 Normal service frames. Bits 6 and 8 are retired. |
+| 544BF001 BridgeCapabilities | Request | Three u8 values: version (7), mode (0 Normal, 1 Raw), port count (5). Remaining bytes are one little-endian feature bitmap: bit 0 Raw, 1 ROM update, 2 Normal trace, 3 error reporting, 4 Normal identity read, 5 traffic counters, 7 Normal status read, 9 Normal announcements, 10 Normal bitmap block reads and guarded edits, 11 ordered Normal trace loss notices, 12 Normal subnet discovery, 13 trace-ordered native operation results, 14 link timing, 15 Normal stage commands, 16 Normal service frames. Bits 6 and 8 are retired. |
 | 544BF002 SetBridgeMode | Update, mode u8, options u8 | Echo both bytes. `00 00`: Normal. `01 00`: 485 base Raw. `01 01`: Raw with 482 extension records. Busy while a bus operation, inventory walk or local ACK is outstanding. Every accepted selection clears the ACK mask, including reselecting extended Raw. |
 | 544BF003 PortDrops | Request, port u8 | Port u8, valid records dropped u64, invalid records dropped u64. |
-| 544BF004 FirmwareBuild | Request | Build revision without a terminator: 40 lowercase hexadecimal digits or `unversioned` |
+| 544BF004 FirmwareBuild | Request | The complete 52-byte [firmware identity](#firmware-identity), identical to flash. |
 | 544BF005 EnterFirmwareUpdate | Update | Empty positive reply. Finish transmitting it, drain the last UART stop bit, release peripherals and enter ROM ISP. No erase or application programming is performed by this call. |
 | 544BF006 BridgeError | Response only | Rejected method u32, reason u8: 1 busy, 2 invalid service/body, 3 unavailable in this mode |
 | 544BF007 Panel | Request | Boot and current inputs (two u32); Test presses and DIP transitions (two u64); LED mask, pin readback mask and lamp test active (three u32). |
@@ -90,6 +90,18 @@ the request body is empty. All integers are little endian.
 | 544BF014 LinkTiming | Request, empty or port u8 | Read service loop timing or a physical port's transmit timing, in either mode. No bus transmission. |
 | 544BF015 NormalStageCommand | Update, Report | Attempt an explicitly targeted native staged demand, purge or output override on one physical port. Normal only. |
 | 544BF016 NormalServiceFrame | Update, Report | Attempt one known calibration, mixing or network-test frame with an explicit native header. Normal only. |
+
+### Firmware identity
+
+At flash address `0x100`: eight ASCII bytes `TEKMARFW`, model u16 LE,
+hardware profile u16 LE, and 40 ASCII lowercase Git hex digits.
+An unstamped build uses `unversioned` followed by 29 zero bytes.
+With the ROM synchronized, `R 256 52` reads the same bytes without unlocking.
+The supported 482 target encodes as `e2 01 02 00`: model 482, profile 2
+(Reporting DIP, lots 11663 and later). Profile 1 denotes early 482 boards;
+this project does not currently produce that image or a 485 image. The
+record identifies the installed image's intended hardware, not a silicon
+board identifier. A Git revision alone cannot select a target.
 
 Version 2 event counts start at zero at boot, survive mode changes and
 saturate at 2^64-1 instead of wrapping. Subtract snapshots from the same

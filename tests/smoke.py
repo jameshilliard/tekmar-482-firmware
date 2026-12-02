@@ -1529,7 +1529,7 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None, baud_t
                         if packet == (6, bytes.fromhex("0302f04b540101")):
                             raw_mode = decoder.literal_header = True
                     elif confirming_boot:
-                        assert packet == (6, bytes.fromhex("0401f04b54060005bffe01"))
+                        assert packet == (6, bytes.fromhex("0401f04b54070005bffe01"))
                         confirming_boot = False
                         incoming.extend(queued)
                     else:
@@ -1558,14 +1558,14 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None, baud_t
     assert free >= 256, free
     if baud_trial:
         version = bytes.fromhex("048f0100000300")
-        caps = bytes.fromhex("0401f04b54060005bffe01")
+        caps = bytes.fromhex("0401f04b54070005bffe01")
         mask = bytes.fromhex("040bf04b5401") + bytes(40)
         responses = [(rate, data) for rate, kind, data in baud_packets if kind == 6 and data[0] != 2]
         trace_set = bytes.fromhex("030bf04b5401")
         assert responses == [(313, version), (313, version), (313, trace_set), (16, version),
                              (16, caps), (312, trace_set), (312, mask),
                              (312, bytes.fromhex("0302f04b540101")),
-                             (16, bytes.fromhex("0401f04b54060105bffe01"))], responses
+                             (16, bytes.fromhex("0401f04b54070105bffe01"))], responses
         assert (16, 1, bytes.fromhex("030502")) in baud_packets
         assert [rate for rate, kind, data in baud_packets if kind == 0xd0 and data[6:-1] == BODY
                 ] == [313, 313, 16], baud_packets
@@ -1586,12 +1586,13 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None, baud_t
                      line_sends, expected_rx_acks - received_rx_acks, list(wire_log))
     assert actual[:4] == [
         (6, bytes.fromhex(x))
-        for x in ("048f0100000300", "0400000000", "0401f04b54060005bffe01")
+        for x in ("048f0100000300", "0400000000", "0401f04b54070005bffe01")
     ] + [
         (
             6,
             bytes.fromhex("0404f04b54")
-            + os.getenv("TEKMAR_BUILD_REVISION", "unversioned").encode(),
+            + b"TEKMARFW\xe2\x01\x02\0"
+            + os.getenv("TEKMAR_BUILD_REVISION", "unversioned").encode().ljust(40, b"\0"),
         )
     ]
     assert (6, bytes.fromhex("0306f04b5402f04b5401")) in actual

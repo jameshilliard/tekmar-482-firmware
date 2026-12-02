@@ -45,7 +45,7 @@ class HelperTest(unittest.TestCase):
         os.write(master, encode(6, bytes([3 if update else 4]) + mid + reply))
 
     def capabilities(self, master):
-        self.exchange(master, 1, bytes([6, 0, 5, 3]))
+        self.exchange(master, 1, bytes([7, 0, 5, 3]))
 
     def test_handoff(self):
         master, proc = self.start_helper("enter-isp")
@@ -71,10 +71,10 @@ class HelperTest(unittest.TestCase):
     def test_identify(self):
         master, proc = self.start_helper("identify")
         self.capabilities(master)
-        self.exchange(master, 4, b"unversioned")
+        self.exchange(master, 4, b"TEKMARFW\xe2\x01\x02\0" + b"unversioned".ljust(40, b"\0"))
         out, err = proc.communicate(timeout=3)
         self.assertEqual(proc.returncode, 0, err)
-        self.assertIn(b"unversioned", out)
+        self.assertIn(b"model 482, profile 2, unversioned", out)
 
     def panel_check(self, which, states):
         master, proc = self.start_helper("panel", "--check-input", which, "--seconds", "5")
@@ -152,7 +152,7 @@ class HelperTest(unittest.TestCase):
         ]:
             with self.subTest(action=action):
                 master, proc = self.start_helper(action)
-                self.exchange(master, 1, bytes([6, initial, 5, 3]))
+                self.exchange(master, 1, bytes([7, initial, 5, 3]))
                 self.exchange(master, 2, selection, selection, update=True)
                 _, err = proc.communicate(timeout=3)
                 self.assertEqual(proc.returncode, 0, err)

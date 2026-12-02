@@ -1,14 +1,22 @@
 """Check the LPC2146 boot contract on the exact bytes used to make the HEX."""
 
 import argparse
+import os
 import struct
 from pathlib import Path
 
+from firmware_info import FIRMWARE_INFO, FIRMWARE_INFO_OFFSET, TARGET_482_LATE, FirmwareInfo
 
-def check(image: bytes, ram: bool = False) -> None:
+
+def check(image: bytes, ram: bool = False, *, revision: str | None = None) -> None:
     base, capacity = (0x40001000, 0x6000) if ram else (0, 0x10000)
     if not 0x200 < len(image) <= capacity:
         raise ValueError("image outside the intended memory region")
+    info = FirmwareInfo.decode(image[FIRMWARE_INFO_OFFSET:FIRMWARE_INFO_OFFSET + FIRMWARE_INFO.size])
+    if info.target != TARGET_482_LATE or (
+        revision is not None and (info.revision or "unversioned") != revision
+    ):
+        raise ValueError("image does not match the expected hardware target and build revision")
     vectors = struct.unpack_from("<8I", image)
     if sum(vectors) & 0xFFFFFFFF:
         raise ValueError("invalid LPC2146 vector checksum")
@@ -27,5 +35,5 @@ if __name__ == "__main__":
     parser.add_argument("image", type=Path)
     args = parser.parse_args()
     image = args.image.read_bytes()
-    check(image, args.ram)
+    check(image, args.ram, revision=os.getenv("TEKMAR_BUILD_REVISION", "unversioned"))
     print(f"{len(image)} bytes; vectors, protection word and image bounds OK")

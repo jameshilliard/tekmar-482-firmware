@@ -13,7 +13,7 @@ MEMORY {
 }
 SECTIONS {
     .vectors ORIGIN(IMAGE) : { KEEP(*(.vectors)) } > IMAGE
-    .revision ORIGIN(IMAGE) + 0x100 : { KEEP(*(.revision)) } > IMAGE
+    .firmware_info ORIGIN(IMAGE) + 0x100 : { KEEP(*(.firmware_info)) } > IMAGE
     .crp ORIGIN(IMAGE) + 0x1fc : { LONG(0xffffffff) } > IMAGE
     .text : {
         *(.text.startup) *(.text .text.*)

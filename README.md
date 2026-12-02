@@ -138,8 +138,9 @@ control. A host at that rate can send its first TPCK request immediately. At
 other fixed rates the helper uses [TPCK baud acquisition](docs/tpck-bridge.md#baud-acquisition).
 The helper
 uses BridgeCapabilities to identify the application. FirmwareBuild reports
-the full Git commit ID when built with `TEKMAR_BUILD_REVISION`, otherwise
-`unversioned`. See the [wire reference](docs/tpck-bridge.md) for the
+the image's target model, board profile, and full Git commit ID (or
+`unversioned`). The same [52-byte record](docs/tpck-bridge.md#firmware-identity)
+is readable from ROM ISP before programming. See the wire reference for the
 encoded requests and the limits of Normal-mode support.
 
 The firmware update request drains its binary reply, returns the peripheral

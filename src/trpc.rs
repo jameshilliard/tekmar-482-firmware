@@ -23,7 +23,7 @@ pub enum BridgeError {
 
 const THA_VERSION: u16 = 3;
 const UNNUMBERED_FIRMWARE: u16 = 0;
-const BRIDGE_VERSION: u8 = 6;
+const BRIDGE_VERSION: u8 = 7;
 const FEATURE_BIDIRECTIONAL_RAW: u8 = 1;
 const FEATURE_ROM_UPDATE: u8 = 1 << 1;
 const FEATURE_NORMAL_TRACE: u8 = 1 << 2;
@@ -41,12 +41,15 @@ const FEATURE_LINK_TIMING: u16 = 1 << 14;
 const FEATURE_NORMAL_STAGE_COMMAND: u16 = 1 << 15;
 const FEATURE_NORMAL_SERVICE_FRAME: u32 = 1 << 16;
 const HEADER_BYTES: usize = 1 + size_of::<u32>();
-const REVISION_MAGIC: &[u8; 8] = b"TK48REV\0";
-const REVISION_BYTES: usize = REVISION_MAGIC.len() + 40; // hexadecimal Git object name
+const IMAGE_MAGIC: &[u8; 8] = b"TEKMARFW";
+const GATEWAY_MODEL: u16 = 482;
+const LATE_482_PROFILE: u16 = 2;
+const GIT_REVISION_BYTES: usize = 40;
+const IMAGE_INFO_BYTES: usize = IMAGE_MAGIC.len() + 2 * size_of::<u16>() + GIT_REVISION_BYTES;
 pub const MAX_REPLY_BYTES: usize = HEADER_BYTES + crate::normal_read::MAX_RESULT;
 const _: () = assert!(crate::normal_read::MAX_RESULT >= crate::diagnostics::CAPTURE_BYTES);
 
-const BUILD_LEN: usize = env!("TEKMAR_BUILD_REVISION").len();
+const _: () = assert!(crate::normal_read::MAX_RESULT >= IMAGE_INFO_BYTES);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -75,12 +78,16 @@ impl GatewayVersion {
 
 // FirmwareBuild serves the installer's fixed-offset image stamp itself.
 #[used]
-#[unsafe(link_section = ".revision")]
-static REVISION: [u8; REVISION_BYTES] = {
-    let mut field = [0; REVISION_BYTES];
-    let (header, text) = field.split_at_mut(REVISION_MAGIC.len());
-    header.copy_from_slice(REVISION_MAGIC);
-    text.split_at_mut(BUILD_LEN)
+#[unsafe(link_section = ".firmware_info")]
+static FIRMWARE_INFO: [u8; IMAGE_INFO_BYTES] = {
+    let mut field = [0; IMAGE_INFO_BYTES];
+    let (magic, target) = field.split_at_mut(IMAGE_MAGIC.len());
+    magic.copy_from_slice(IMAGE_MAGIC);
+    let (model, rest) = target.split_at_mut(size_of::<u16>());
+    model.copy_from_slice(&GATEWAY_MODEL.to_le_bytes());
+    let (profile, text) = rest.split_at_mut(size_of::<u16>());
+    profile.copy_from_slice(&LATE_482_PROFILE.to_le_bytes());
+    text.split_at_mut(env!("TEKMAR_BUILD_REVISION").len())
         .0
         .copy_from_slice(env!("TEKMAR_BUILD_REVISION").as_bytes());
     field
@@ -211,7 +218,7 @@ impl<'a> Call<'a> {
                 ],
             ),
             (REQUEST, FIRMWARE_BUILD) if self.body.is_empty() => {
-                self.response(self.method, &REVISION[REVISION_MAGIC.len()..][..BUILD_LEN])
+                self.response(self.method, &FIRMWARE_INFO)
             }
             (UPDATE, ENTER_FIRMWARE_UPDATE) if self.body.is_empty() => {
                 if busy {

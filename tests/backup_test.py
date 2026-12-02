@@ -74,6 +74,7 @@ class BackupTest(unittest.IsolatedAsyncioTestCase):
             vectors = [0xe59ff018] * 8
             vectors[5] = -7 * vectors[0] & 0xffffffff
             struct.pack_into("<16I", data, 0, *vectors, *([base + 0x200] * 8))
+            data[0x100:0x134] = b"TEKMARFW\xe2\x01\x02\0" + b"1" * 40
             return bytes(data)
 
         ram = image(ram_trial.BASE)

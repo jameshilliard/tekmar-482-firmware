@@ -17,6 +17,13 @@ The pin functions and timer capture registers are documented in
 [NXP UM10139, chapters 6 and 15](https://www.nxp.com/docs/en/user-guide/UM10139.pdf).
 UART0 uses P0.0 (TXD0) and P0.1 (RXD0) independently of these pins.
 
+The archived J1196C firmware for early 482 lots uses the same five RX/TX
+pin pairs, but configures P0.7 as an output and samples only the Test button
+on P0.14. Its reporting state starts off. The J1196J firmware instead reads
+P0.7 as an active-low reporting DIP at boot. The custom image targets the
+latter board. A low reading is not a reliable way to identify the board.
+See the [vendor's lot compatibility notice](https://www.watts.com/our-story/brands/tekmar/482firmware).
+
 ## Passive probe
 
 Use `uv run --script tools/board.py probe "$PORT"` at 9600 baud. The
