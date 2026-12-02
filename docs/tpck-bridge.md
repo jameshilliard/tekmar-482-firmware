@@ -9,19 +9,31 @@ ISP uses its own handshake after an explicit handoff.
 
 ## Baud acquisition
 
-A cold gateway listens at 9600 baud. At that speed send the first
-request directly. For a different fixed baud, send two bursts of TPCK SOF bytes (`CA`), followed
-by one isolated SOF. Each burst lasts about 8 ms (at least one byte).
-Start each of the three writes 80 ms apart, then leave another 80 ms
-before the first complete request. The bursts arm UART0. On the isolated SOF,
-hardware measures the first low pulse of SOF (two bit periods). The
-firmware corrects the UART divider and locks the rate upon reception of
-a checksum-valid packet. Without a valid packet the tentative divider
-reverts to 9600. Once locked, keep the serial rate fixed until reboot.
-A TCP serial bridge must already be configured for the selected rate.
-On a 12 MHz LPC2146 board, a verified SRAM image answered an ordinary
-first request at 9600 and independently acquired 187500 from a cold
-start, streamed native traffic and reentered ROM ISP.
+A cold gateway accepts an ordinary first request at 9600 baud. There is no
+training command or wake pattern. At any rate, in Normal or Raw, send an
+ordinary frame. As long as frames decode correctly, the rate stays fixed,
+regardless of silence between requests. A pause inside an otherwise valid
+partial frame is not, on its own, a decode failure.
+
+After undecodable input (including RX pin activity that produces no UART
+character), the receiver waits for 16 ms of RX quiet and drains the current
+outbound TPCK record. UART0 then times the first low pulse of the next frame's
+ordinary start byte (`CA`, two bit periods). Any complete checksum-valid
+TPCK frame confirms the candidate divider and is dispatched normally.
+A partial or damaged frame is never executed. There is no deadline for
+the next frame, or for confirmation. When there is outbound traffic,
+the UART takes turns receiving and transmitting: it suspends measurement,
+sends complete records at the last confirmed rate, then resumes measurement
+or listens at the saved candidate. No transmitted byte uses a new rate until
+a valid inbound frame confirms it. An invalid subsequent frame at a candidate
+rate can trigger a fresh measurement. tN4 capture, mode, counters and
+subscriptions remain active throughout.
+
+To reconnect, the client repeats only the read-only BridgeCapabilities
+request, 200 ms apart. The first request may be unreadable and the frame
+used for measurement may not survive intact. Never replay an unacknowledged
+write to acquire a rate. Set a TCP serial bridge's UART to the desired rate.
+ROM ISP uses its separate ASCII `?` handshake and part ID check.
 
 ## Envelope
 

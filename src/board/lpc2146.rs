@@ -25,8 +25,11 @@ pub mod uart0 {
     pub const TEMT: u32 = 1 << 6;
     pub const AUTOBAUD_START: u32 = 1;
     pub const AUTOBAUD_MODE_1: u32 = 1 << 1;
+    pub const AUTOBAUD_RESTART: u32 = 1 << 2;
     pub const CLEAR_AUTOBAUD_FLAGS: u32 = 3 << 8;
-    pub const FIFO_ENABLE_AND_RESET: u32 = 0b111;
+    pub const FIFO_ENABLE: u32 = 1;
+    pub const RESET_RX_FIFO: u32 = 1 << 1;
+    pub const FIFO_ENABLE_AND_RESET: u32 = FIFO_ENABLE | RESET_RX_FIFO | (1 << 2);
     pub const FIFO_BYTES: usize = 16;
     pub const TX_ENABLE: u32 = 1 << 7;
     pub const INTEGER_DIVIDER: u32 = 1 << 4; // MULVAL=1, DIVADDVAL=0

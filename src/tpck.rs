@@ -187,6 +187,10 @@ impl Default for Decoder {
 }
 
 impl Decoder {
+    pub fn idle(&self) -> bool {
+        self.state == State::Idle
+    }
+
     pub fn set_header(&mut self, header: Header) {
         self.reset();
         self.header = header;

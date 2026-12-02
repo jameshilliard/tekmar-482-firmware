@@ -142,14 +142,16 @@ async def panel(port, test=False, *, check_input=None, seconds=60):
 
 
 async def identify(port):
-    if port.baudrate != 9600:
-        burst = bytes([0xca]) * max(1, port.baudrate // 1250)
-        for preamble in (burst, burst, bytes([0xca])):
-            await port.write(preamble)
-            await asyncio.sleep(0.08)
     port.decoder.strict = False
     try:
-        caps = await call(port, 1)
+        for _ in range(5):
+            try:
+                caps = await asyncio.wait_for(call(port, 1), 0.2)
+                break
+            except asyncio.TimeoutError:
+                continue
+        else:
+            caps = await call(port, 1)
     finally:
         port.decoder.strict = True
     if len(caps) < 4 or caps[1] > 1 or caps[2] != 5:

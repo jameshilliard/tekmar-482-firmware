@@ -77,6 +77,12 @@ impl Output {
     pub(super) fn can_report(&self) -> bool {
         self.len.saturating_sub(self.traces) < REPORT_WATERMARK
     }
+    pub(super) fn frame_started(&self) -> bool {
+        self.encoder.started()
+    }
+    pub(super) fn pending(&self) -> bool {
+        self.len != 0
+    }
     pub(super) fn can_receive(&self) -> bool {
         self.len.saturating_sub(self.traces) < COMMAND_WATERMARK
     }

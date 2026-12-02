@@ -250,14 +250,13 @@ pub(crate) async fn run(resources: BootResources) -> ! {
         sending,
     } = resources;
     let mut panel = Panel::init();
-    super::super::baud::set_divisor(super::super::baud::DEFAULT_DIVISOR);
     let mut read_mask = 0u8;
     let mut uart = super::super::UartRx::default();
     let mut stuck = [false; PORT_COUNT];
     inventory.set_reporting(panel.reporting_at_boot(), 0);
     let mut bus = Receivers::start();
     let mut decoder = tpck::Decoder::default();
-    let mut baud = Acquisition::default();
+    let mut baud = Acquisition::new();
     let mut mode = tpck::mode::Selection::NORMAL;
     let mut trace_mask = 0u8;
     let mut reboot = false;
@@ -640,20 +639,36 @@ pub(crate) async fn run(resources: BootResources) -> ! {
         // dispatching one command even if more bytes are already available.
         out.flush_trace_gap(false);
         out.flush_raw_gap(false);
+        if !reboot && !mode.transitioning() {
+            baud.poll(now[0], &mut decoder, out.pending(), || {
+                !out.frame_started()
+                    && uart.status(errors, time.millis) & (uart0::TEMT | uart0::RX_READY)
+                        == uart0::TEMT
+            });
+        }
         'receive: for _ in 0..uart0::FIFO_BYTES {
-            if reboot || mode.transitioning() || !out.can_dispatch() {
+            if reboot
+                || mode.transitioning()
+                || baud.measuring()
+                || (baud.can_transmit() && !out.can_dispatch())
+            {
                 break 'receive;
             }
-            baud.poll(now[0], &mut decoder);
             let byte = uart.try_receive(errors, time.millis);
-            if !baud.locked && byte != Ok(None) {
+            if byte != Ok(None) {
                 baud.activity(now[0]);
             }
             match byte {
-                Err(()) => decoder.reset(),
+                Err(()) => {
+                    baud.invalid();
+                    decoder.reset();
+                }
                 Ok(Some(b)) => {
-                    if let Some(packet) = decoder.push(b, |code| errors.host(code, time.millis)) {
-                        baud.locked = true;
+                    if let Some(packet) = decoder.push(b, |code| {
+                        baud.invalid();
+                        errors.host(code, time.millis);
+                    }) {
+                        baud.accepted();
                         if packet.kind == tpck::TN4 {
                             if raw && let [capture::NATIVE, port, ..] = packet.data {
                                 let p = usize::from(*port);
@@ -993,7 +1008,15 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                 Reply::report(method::ERROR_REPORTING, &body).payload(),
             );
         }
-        match out.pump(&mut uart, errors, time.millis) {
+        let sent = if baud.can_transmit() || out.frame_started() {
+            out.pump(&mut uart, errors, time.millis)
+        } else {
+            None
+        };
+        if sent.is_some() {
+            baud.sent(now[0], out.pending());
+        }
+        match sent {
             Some(Kind::Result(p)) => {
                 if let Some(slot) = occupied.get_mut(usize::from(p)) {
                     *slot = false;

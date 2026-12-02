@@ -95,7 +95,7 @@ def protected_bits(body):
     return wire
 
 
-def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
+def run(path, ram, fast=False, *, normal_reads=False, client_script=None, baud_trial=False):
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     base = 0x40001000 if ram else 0
     if not ram:
@@ -592,7 +592,7 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
 
     corrupt = bytearray(encode(6, bytes.fromhex("0005f04b54")))
     corrupt[-2] ^= 1
-    if client_script is not None:
+    if client_script is not None or baud_trial:
         pass  # The client supplies all UART commands after power-on discovery.
     elif normal_reads:
         extension(14, b"\x01")
@@ -620,7 +620,7 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
     error_masks = []
     uart_rx_fault = 0
     overlap = False
-    phase = "line-cold"
+    phase = "baud" if baud_trial else "line-cold"
 
     def inject(body, port=0, *, after=None, bad_crc=False, turnaround=PEER_TURNAROUND_US):
         if not raw_mode:
@@ -1383,16 +1383,40 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
     incoming.clear()
     training = deque()
     training_start = 0
+    confirming_boot = False
+    baud_packets = []
+    baud_events = deque()
+    if baud_trial:
+        # A pause in a legitimate frame and a fault immediately followed by
+        # a valid frame must not arm measurement.
+        baud_events.extend([(10, "partial", 313), (55, "rest", 313), (90, "version", 313),
+                            (150, "noise", 0), (160, "trace", 313)])
+        def wrong_rate(at, measured=None):
+            baud_events.extend([(at, "edge", 0), (at + 1, "edge", 0)])
+            if measured is not None:
+                baud_events.append((at + 200, "sof", measured))
+        wrong_rate(220)
+        # A slow host; two independent peer reports leave at the *old* rate,
+        # one while waiting for SOF, one after measuring but before confirmation.
+        baud_events.extend([(500, "peer", 0), (1800, "sof", 33), (2050, "peer", 0),
+                            (3400, "version", 16), (3480, "peer", 0)])
+        wrong_rate(3900, 625)
+        baud_events.extend([(4350, "bad-update", 312), (4900, "sof", 33), (5100, "probe", 16)])
+        wrong_rate(5400, 625)
+        baud_events.extend([(5800, "trace", 312), (5900, "trace-mask", 312),
+                            (6100, "raw", 312)])
+        wrong_rate(6450, 33)
+        baud_events.extend([(6850, "raw-port", 16), (6950, "probe", 16), (7100, "done", 16)])
 
     def connect_host():
         nonlocal training_start
         training_start = clock
         if fast:
-            training.extend(clock + t for t in (10_000, 18_000, 90_000, 98_000, 170_000, 250_000))
+            training.extend(clock + t for t in (10_000, 10_540, 210_000, 410_000))
         else:
             incoming.extend(queued)
 
-    if not normal_reads and client_script is None:
+    if not normal_reads and client_script is None and not baud_trial:
         connect_host()
     acr = 0
     dlab = False
@@ -1401,16 +1425,57 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
     entered = False
 
     def read(uc, off, size, user):
-        nonlocal draining, acr, dll, dlm, uart_rx_fault, tx_space
+        nonlocal draining, acr, dll, dlm, uart_rx_fault, tx_space, confirming_boot
+        if baud_events and clock >= baud_events[0][0] * 1000:
+            _, op, arg = baud_events.popleft()
+            if op not in {"edge", "sof", "noise", "peer"}:
+                assert dll + 256 * dlm == arg, (clock, op, dll, dlm)
+            if op == "edge":
+                gpio[0x14] ^= 2
+            elif op == "sof":
+                assert acr == 3, (clock, acr)
+                acr, dll, dlm = 0, arg & 255, arg >> 8
+                # Measurement can miss the SOF: the remaining bytes alone must not dispatch.
+                incoming.extend(bytes.fromhex("05060005f04b549f35"))
+            elif op in ("partial", "rest"):
+                version = bytes.fromhex("ca0706018f01000000009e35")
+                incoming.extend(version[:5] if op == "partial" else version[5:])
+            elif op == "version":
+                call(0x18f, bytes(2))
+                at_line_rate()
+            elif op == "trace":
+                extension(11, b"\x01", True)
+            elif op == "peer":
+                inject(BODY, turnaround=0)
+            elif op == "probe":
+                extension(1)
+            elif op == "bad-update":
+                incoming.extend(bytes.fromhex("ca05060005f04b549e35"))  # Damaged ISP update.
+            elif op == "raw":
+                extension(2, b"\x01\x01", True)
+            elif op == "raw-port":
+                send(5)  # Normal dispatch returns a port error without driving a line.
+            elif op == "noise":
+                uart_rx_fault = 8  # One framing error.
+            elif op == "trace-mask":
+                extension(11)
+            elif op == "done":
+                uc.emu_stop()
         if training and clock >= training[0]:
             at = training.popleft() - training_start
-            if at < 170_000:
-                gpio[0x14] ^= 2  # Wake burst on RXD0, no byte in the startup-rate FIFO.
-            elif at == 170_000:
+            if at < 210_000:
+                gpio[0x14] ^= 2  # Ordinary wrong-speed request, no usable FIFO character.
+            elif at == 210_000:
                 assert acr == 3
                 acr, dll, dlm = 0, 33, 0  # 2 bit periods at 187500, PCLK/16
             else:
-                incoming.extend(queued)
+                extension(1)
+                confirming_boot = True
+        if not baud_trial and acr == 3 and incoming and incoming[0] == 0xca:
+            # Ordinary current-rate traffic after a framing error: the first
+            # complete character can also survive the timing measurement.
+            measured = 33 if fast else 626
+            acr, dll, dlm = 0, measured & 255, measured >> 8
         if off == 0x20:
             return acr
         if dlab and off in (0, 4):
@@ -1423,7 +1488,7 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
                 tx_space = UART_FIFO_BYTES
             return (
                 (0x20 if empty else 0)
-                | (0 if draining else 0x40)
+                | (0 if draining or baud_trial and 230_000 < clock < 390_000 else 0x40)
                 | bool(incoming)
                 | flags
             )
@@ -1431,17 +1496,21 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
         return incoming.popleft()
 
     def write(uc, off, size, value, user):
-        nonlocal dlab, dll, dlm, draining, acr, tx_space, raw_mode, raw_ack_mask
+        nonlocal dlab, dll, dlm, draining, acr, tx_space, raw_mode, raw_ack_mask, confirming_boot
         if off == 0x0C:
             dlab = bool(value & 128)
         elif off == 0x20:
             acr = value & 3
+            if baud_trial and acr:
+                assert not decoder.active and not draining
+                assert clock >= 390_000  # Never change speed with TX still shifting.
         elif off == 0 and dlab:
             dll = value
         elif off == 4 and dlab:
             dlm = value
         elif off == 0:
-            assert dll + 256 * dlm == (16 if fast else 313)
+            if not baud_trial:
+                assert dll + 256 * dlm == (16 if fast else 313)
             assert tx_space, "UART TX wrote past the available 16-byte FIFO"
             tx_space -= 1
             draining = 3
@@ -1455,7 +1524,16 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
                         raw_ack_mask = data[5]
             else:
                 for packet in decoder.feed([value]):
-                    reply(*packet)
+                    if baud_trial:
+                        baud_packets.append((dll + 256 * dlm, *packet))
+                        if packet == (6, bytes.fromhex("0302f04b540101")):
+                            raw_mode = decoder.literal_header = True
+                    elif confirming_boot:
+                        assert packet == (6, bytes.fromhex("0401f04b54060005bffe01"))
+                        confirming_boot = False
+                        incoming.extend(queued)
+                    else:
+                        reply(*packet)
 
     def rom(uc, addr, size, user):
         nonlocal entered
@@ -1478,6 +1556,22 @@ def run(path, ram, fast=False, *, normal_reads=False, client_script=None):
     painted = bytes(cpu.mem_read(floor, top - floor))
     free = len(painted) - len(painted.lstrip(b"\xa5"))
     assert free >= 256, free
+    if baud_trial:
+        version = bytes.fromhex("048f0100000300")
+        caps = bytes.fromhex("0401f04b54060005bffe01")
+        mask = bytes.fromhex("040bf04b5401") + bytes(40)
+        responses = [(rate, data) for rate, kind, data in baud_packets if kind == 6 and data[0] != 2]
+        trace_set = bytes.fromhex("030bf04b5401")
+        assert responses == [(313, version), (313, version), (313, trace_set), (16, version),
+                             (16, caps), (312, trace_set), (312, mask),
+                             (312, bytes.fromhex("0302f04b540101")),
+                             (16, bytes.fromhex("0401f04b54060105bffe01"))], responses
+        assert (16, 1, bytes.fromhex("030502")) in baud_packets
+        assert [rate for rate, kind, data in baud_packets if kind == 0xd0 and data[6:-1] == BODY
+                ] == [313, 313, 16], baud_packets
+        assert not baud_events and not entered
+        print("ARM UART: live 9600 -> 187500 -> 9600, delayed RX, confirmed-rate TX, failed candidate and Raw recovery")
+        return
     if client_script is not None:
         assert client_done, "client did not advance to EOF"
         assert not any(exchanges), ("unused tN4 exchanges", exchanges)
@@ -1545,5 +1639,7 @@ if __name__ == "__main__":
         # followed by one UART input/output hex line per virtual-time step.
         run(args.image, False, client_script=json.loads(sys.stdin.buffer.readline()))
     else:
+        if not args.fast and not args.ram:
+            run(args.image, False, baud_trial=True)
         run(args.image, args.ram, args.fast)
         run(args.image, args.ram, args.fast, normal_reads=True)
