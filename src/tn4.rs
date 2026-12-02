@@ -31,7 +31,8 @@ fn crc_bit(crc: u16, bit: bool) -> u16 {
     let feedback = (crc & CRC_TOP != 0) ^ bit;
     ((crc << 1) & CRC_MASK) ^ if feedback { CRC_POLYNOMIAL } else { 0 }
 }
-pub const PORT_COUNT: usize = 5;
+// Only the four Boiler/1/2/3 terminal pairs are field buses on the 485.
+pub const PORT_COUNT: usize = crate::hardware::BOARD.field_ports();
 pub const LAST_PORT: u8 = PORT_COUNT as u8 - 1;
 pub const ALL_PORTS_MASK: u8 = (1 << PORT_COUNT) - 1;
 pub const HEADER_BYTES: usize = size_of::<u32>();

@@ -11,10 +11,35 @@ compile_error!("select exactly one board: 482-early, 482-late or 485");
 pub enum BoardProfile {
     Early482,
     Late482,
-    Uart485,
+    Gateway485,
 }
 
 impl BoardProfile {
+    pub const fn field_ports(self) -> usize {
+        match self {
+            Self::Early482 | Self::Late482 => 5,
+            Self::Gateway485 => 4,
+        }
+    }
+
+    pub const fn has_test_button(self) -> bool {
+        !matches!(self, Self::Gateway485)
+    }
+
+    pub const fn tx_pins(self) -> &'static [usize] {
+        match self {
+            Self::Early482 | Self::Late482 => &[28, 13, 22, 8, 29],
+            Self::Gateway485 => &[28, 13, 22, 17],
+        }
+    }
+
+    pub const fn panel_leds(self) -> &'static [u32] {
+        match self {
+            Self::Early482 | Self::Late482 => &[22, 21, 18, 23, 25, 16],
+            Self::Gateway485 => &[22, 21, 18, 23],
+        }
+    }
+
     pub const fn has_reporting_dip(self) -> bool {
         matches!(self, Self::Late482)
     }
@@ -23,7 +48,7 @@ impl BoardProfile {
         match self {
             Self::Early482 => (482, 1),
             Self::Late482 => (482, 2),
-            Self::Uart485 => (485, 1),
+            Self::Gateway485 => (485, 1),
         }
     }
 }
@@ -31,7 +56,7 @@ impl BoardProfile {
 pub const BOARD: BoardProfile = if cfg!(feature = "482-early") {
     BoardProfile::Early482
 } else if cfg!(feature = "485") {
-    BoardProfile::Uart485
+    BoardProfile::Gateway485
 } else {
     BoardProfile::Late482
 };

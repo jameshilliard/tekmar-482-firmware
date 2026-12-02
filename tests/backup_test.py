@@ -51,6 +51,8 @@ class BackupTest(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ValueError, "vector"):
                     check(image, ram=not ram, target=(485, 1))
                 for board in FirmwareTarget:
+                    if board is FirmwareTarget.GATEWAY_485:
+                        continue
                     with self.assertRaisesRegex(ValueError, "hardware target"):
                         check(image, ram=ram, target=board.value)
     def test_rom_uu_final_quartet(self):

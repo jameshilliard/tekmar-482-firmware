@@ -1,5 +1,4 @@
-RELEASE_BOARDS := 482-early 482-late
-FLASH_BOARDS := $(RELEASE_BOARDS) 485
+FLASH_BOARDS := $(shell python3 tools/firmware_info.py)
 BOARD ?= 482-late
 ELF := thumbv4t-none-eabi/release/tekmar-tn4-firmware
 IMAGES := target/images
@@ -7,7 +6,7 @@ RAM_ELF := target/ram/$(BOARD)
 OBJCOPY ?= arm-none-eabi-objcopy
 
 .PHONY: image ram-trial check check-ram $(addprefix image-,$(FLASH_BOARDS)) $(addprefix check-,$(FLASH_BOARDS))
-image: $(addprefix image-,$(RELEASE_BOARDS))
+image: $(addprefix image-,$(FLASH_BOARDS))
 
 $(addprefix image-,$(FLASH_BOARDS)): image-%:
 	RUSTC_BOOTSTRAP=1 cargo firmware --no-default-features --features $* --target-dir target/$*
@@ -26,7 +25,7 @@ ram-trial:
 	$(OBJCOPY) -O binary $(RAM_ELF) $(RAM_ELF).bin
 	python3 tools/check_image.py --ram --board $(BOARD) $(RAM_ELF).bin
 
-$(addprefix check-,$(RELEASE_BOARDS)): check-%: image-%
+$(addprefix check-,$(filter-out 485,$(FLASH_BOARDS))): check-%: image-%
 	cargo test --locked --lib --no-default-features --features $*
 	RUSTC_BOOTSTRAP=1 cargo clippy --locked --release --no-default-features --features $* --target-dir target/$* --target thumbv4t-none-eabi -Zbuild-std=core -- -D warnings
 	uv run --script tests/smoke.py --board $* $(IMAGES)/$*.bin

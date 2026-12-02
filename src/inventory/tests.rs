@@ -19,7 +19,7 @@ fn network_error_preserves_events_and_reads_latest_even_before_the_queue_drains(
     assert!(!inv.has_reports());
     inv.set_reporting(true, 0);
     assert!(!inv.has_reports()); // No synthetic alarm on enable.
-    for (port, body) in [(1, [0x8f, 0xe1]), (4, [0x8f, 0xe1]), (1, [0, 0x80])] {
+    for (port, body) in [(1, [0x8f, 0xe1]), (PORTS - 1, [0x8f, 0xe1]), (1, [0, 0x80])] {
         observe(&mut inv, port, 9, 0, 0x3d7, &body, 0);
     }
     observe(&mut inv, 1, 9, 0, 0x3d7, &[0x95], 0);
@@ -97,31 +97,34 @@ fn address(reply: Reply) -> u16 {
 fn snowmelt_status_establishes_presence_then_keeps_the_confirmed_identity_live() {
     let mut inv = Inventory::new();
     inv.set_reporting(true, 0);
-    let key = 4303u16.to_le_bytes(); // physical port 4, bus 3, header node 22
+    let addr = if PORTS == 5 { 4303u16 } else { 3303 }; // bus 3, header node 22
+    let key = addr.to_le_bytes();
     let zone = [0x61, 1, 0x1b, 0, 3]; // zone 12, not node 12
     let sensor = [0xc2, 1, 0x22, 0x48, 6, 0xca]; // sensor 24 and a future byte
-    observe(&mut inv, 4, 0x2b, 22 | 32, 0x17e, &zone, 0);
-    assert_eq!(address(call(&mut inv, 0x167, 1, &key, 0).unwrap()), 4303);
+    observe(&mut inv, PORTS - 1, 0x2b, 22 | 32, 0x17e, &zone, 0);
+    assert_eq!(address(call(&mut inv, 0x167, 1, &key, 0).unwrap()), addr);
     assert_eq!(
         call(&mut inv, 0x197, 1, &key, 0).unwrap().payload()[7..],
         [0xff; 4]
     );
     assert_eq!(
-        inv.next_probe(4, Sample::from_seconds(0)).unwrap().body(),
+        inv.next_probe(PORTS - 1, Sample::from_seconds(0))
+            .unwrap()
+            .body(),
         [0x6d, 0x70, 0, 7, 0, 0, 0x2b, 0, 0, 0x20, 0]
     );
     observe(
         &mut inv,
-        4,
+        PORTS - 1,
         0x2b,
         22,
         0x2e7,
         &[0, 0, 0x3f, 0x49, 0x9d, 1, 0xca, 4, 2],
         1,
     );
-    assert_eq!(address(call(&mut inv, 0x167, 1, &[0, 0], 1).unwrap()), 4303);
+    assert_eq!(address(call(&mut inv, 0x167, 1, &[0, 0], 1).unwrap()), addr);
     assert_eq!(address(inv.walk_next().unwrap()), 0);
-    observe(&mut inv, 4, 0x2b, 22, 0x17e, &sensor, 140);
+    observe(&mut inv, PORTS - 1, 0x2b, 22, 0x17e, &sensor, 140);
     assert_eq!(
         call(&mut inv, 0x197, 1, &key, 200).unwrap().payload()[7..],
         105801u32.to_le_bytes()
@@ -140,12 +143,15 @@ fn snowmelt_status_establishes_presence_then_keeps_the_confirmed_identity_live()
         u16::MAX
     );
     assert!(call(&mut inv, 0x197, 1, &key, 291).is_none());
-    observe(&mut inv, 4, 0x2b, 22, 0x17e, &zone, 292);
+    observe(&mut inv, PORTS - 1, 0x2b, 22, 0x17e, &zone, 292);
     assert_eq!(
         call(&mut inv, 0x197, 1, &key, 292).unwrap().payload()[7..],
         [0xff; 4]
     ); // Reidentify after loss of continuity.
-    assert!(inv.next_probe(4, Sample::from_seconds(292)).is_some());
+    assert!(
+        inv.next_probe(PORTS - 1, Sample::from_seconds(292))
+            .is_some()
+    );
 }
 
 #[test]
@@ -205,7 +211,7 @@ fn line_discovery_is_per_port_one_shot_and_not_device_presence() {
     let mut inv = Inventory::new();
     let start = u32::MAX - 10;
     inv.tick(start);
-    for p in 0..5 {
+    for p in 0..PORTS {
         assert_eq!(inv.line(p).pending(), Some(NetworkInit));
         assert_eq!(
             NetworkInit.frame(p as u8),
@@ -218,7 +224,7 @@ fn line_discovery_is_per_port_one_shot_and_not_device_presence() {
     inv.line(0).sent(Outcome::Ack);
     observe(&mut inv, 1, 3, 0, 0x3ff, &[1], up);
     inv.tick(up);
-    for p in 0..5 {
+    for p in 0..PORTS {
         assert_eq!(inv.line(p).pending(), (p <= 1).then_some(MasterQuery));
         if p <= 1 {
             assert_eq!(
@@ -232,18 +238,18 @@ fn line_discovery_is_per_port_one_shot_and_not_device_presence() {
     observe(&mut inv, 0, 3, 0, 0x3ff, &[1], up);
     observe(&mut inv, 1, 3, 0, 0x3df, &[], up);
     inv.tick(up.wrapping_add(29));
-    assert!((0..5).all(|p| inv.line(p).pending().is_none()));
+    assert!((0..PORTS).all(|p| inv.line(p).pending().is_none()));
     inv.tick(up.wrapping_add(30));
     assert_eq!(inv.line(0).pending(), Some(NetworkInit));
-    assert!((1..5).all(|p| inv.line(p).pending().is_none()));
+    assert!((1..PORTS).all(|p| inv.line(p).pending().is_none()));
     // A peer probe also cancels an init still waiting for a free driver.
     observe(&mut inv, 0, 3, 0, 0x3df, &[], 30);
     inv.tick(600);
-    assert!((0..5).all(|p| inv.line(p).pending().is_none()));
+    assert!((0..PORTS).all(|p| inv.line(p).pending().is_none()));
     assert_eq!(address(call(&mut inv, 0x167, 1, &[0, 0], 600).unwrap()), 0);
     inv.reset();
     inv.tick(601);
-    assert!((0..5).all(|p| inv.line(p).pending() == Some(NetworkInit)));
+    assert!((0..PORTS).all(|p| inv.line(p).pending() == Some(NetworkInit)));
 }
 
 #[test]
@@ -388,10 +394,10 @@ fn outdoor_source_precedence_expiry_and_unsent_values() {
         queued.frame(0),
         Request::new(0, &[0x72, 0xf0, 0, 4, 0xe9, 0xb, 0xe9, 0xb])
     );
-    observe(&mut inv, 4, 0, 0, 0x32f, &[0xe9, 0xb], 0);
+    observe(&mut inv, PORTS - 1, 0, 0, 0x32f, &[0xe9, 0xb], 0);
     assert!(inv.stale_broadcast(0, queued, 0)); // same word, actual sensor now owns it
     inv.set_reporting(true, 0);
-    observe(&mut inv, 4, 0, 0, 0x32f, &[0x48, 6, 0, 0], 1);
+    observe(&mut inv, PORTS - 1, 0, 0, 0x32f, &[0x48, 6, 0, 0], 1);
     assert!(inv.stale_broadcast(0, queued, 1));
     assert!(inv.next_broadcast(1, 1).is_none()); // don't displace the actual sensor
     assert_eq!(
@@ -403,7 +409,7 @@ fn outdoor_source_precedence_expiry_and_unsent_values() {
     assert!(!inv.has_reports());
     inv.tick(631);
     assert_eq!(address(inv.next_report(631).unwrap()), 1200);
-    for p in 0..5 {
+    for p in 0..PORTS {
         let tx = inv.next_broadcast(p, 631).unwrap();
         assert_eq!(
             tx.frame(p as u8),
@@ -419,7 +425,7 @@ fn outdoor_source_precedence_expiry_and_unsent_values() {
 fn outdoor_request_captures_one_response_per_line_without_extending_a_sample() {
     let mut inv = Inventory::new();
     inv.set_reporting(true, u32::MAX - 100);
-    observe(&mut inv, 4, 0, 0, 0x32f, &[0x23, 5], u32::MAX - 100);
+    observe(&mut inv, PORTS - 1, 0, 0, 0x32f, &[0x23, 5], u32::MAX - 100);
     inv.set_reporting(false, u32::MAX - 100);
     assert!(!inv.has_reports());
     observe(&mut inv, 2, 1, 0, 0x327, &[7], 550);
@@ -427,7 +433,7 @@ fn outdoor_request_captures_one_response_per_line_without_extending_a_sample() {
     observe(&mut inv, 2, 1, 0, 0x327, &[], 553);
     inv.tick(559); // external-only TTL: 660 s across wrap
     assert_eq!(address(call(&mut inv, 0x117, 1, &[], 559).unwrap()), 0xffff);
-    for p in 0..5 {
+    for p in 0..PORTS {
         let tx = inv.next_broadcast(p, 559).unwrap();
         assert_eq!(
             tx.frame(p as u8),
@@ -444,7 +450,7 @@ fn sustained_host_source_renews_on_bus_but_invalid_update_does_not_renew_lease()
     for t in [0, 200, 400] {
         inv.tick(t);
         assert_eq!(address(call(&mut inv, 0x117, 0, &[0, 0], t).unwrap()), 0);
-        for p in 0..5 {
+        for p in 0..PORTS {
             assert_eq!(inv.next_broadcast(p, t).is_some(), t == 0);
         }
     }
@@ -547,7 +553,7 @@ fn group_read_is_global_and_an_expired_enable_is_not_a_stop_report() {
         |inv: &mut Inventory, id, now| call(inv, 0x13d, 1, &[id, 0], now).unwrap().payload()[6];
     assert_eq!(read(&mut inv, 1, initial), 0);
     assert_eq!(read(&mut inv, 13, initial), 255);
-    observe(&mut inv, 4, 79, 0, 0x20f, &[1, 16], initial);
+    observe(&mut inv, PORTS - 1, 79, 0, 0x20f, &[1, 16], initial);
     assert!(!inv.has_reports());
     assert_eq!(read(&mut inv, 1, 38), 1); // 59 seconds across wrap.
     inv.set_reporting(true, 38);
@@ -571,7 +577,7 @@ fn group_read_is_global_and_an_expired_enable_is_not_a_stop_report() {
         call(&mut inv, 0x13d, 0, &[12, 255], 100).unwrap().payload()[6],
         255
     );
-    assert!((0..5).all(|p| !inv.has_broadcast(p)));
+    assert!((0..PORTS).all(|p| !inv.has_broadcast(p)));
     observe(&mut inv, 0, 0, 0, 0x20f, &[12, 16], 100);
     inv.set_reporting(false, 100);
     assert!(!inv.has_reports());
@@ -591,7 +597,7 @@ fn broadcasts_send_once_per_line_replace_unsent_group_and_expire() {
     assert!(!inv.stale_broadcast(0, first, 11));
     call(&mut inv, 0x13d, 0, &[1, 0], 12);
     assert!(inv.stale_broadcast(0, first, 12));
-    for p in 0..5 {
+    for p in 0..PORTS {
         for id in (2..=12).chain([1]) {
             let frame = inv.next_broadcast(p, 13).unwrap().frame(p as u8);
             assert_eq!(
@@ -606,7 +612,7 @@ fn broadcasts_send_once_per_line_replace_unsent_group_and_expire() {
     assert!(!inv.stale_broadcast(2, tx, 5));
     assert!(inv.stale_broadcast(2, tx, 6));
     assert!(inv.next_broadcast(0, 6).is_none());
-    assert!((0..5).all(|p| !inv.has_broadcast(p)));
+    assert!((0..PORTS).all(|p| !inv.has_broadcast(p)));
 }
 
 #[test]
@@ -1304,7 +1310,7 @@ fn full_walk_is_a_snapshot_with_one_terminator() {
         address(call(&mut inv, INVENTORY, 1, &[0, 0], 9).unwrap()),
         24
     );
-    observe(&mut inv, 4, 9, 31, 0x3ff, &[0], 10); // later port change cannot truncate walk
+    observe(&mut inv, PORTS - 1, 9, 31, 0x3ff, &[0], 10); // later port change cannot truncate walk
     for p in 0..PORTS {
         for n in (1..=24).rev() {
             if (p, n) != (0, 24) {
@@ -1575,7 +1581,7 @@ fn sparse_reports_rotate_across_ports_and_clear_expired_slots() {
     let mut inv = Inventory::new();
     inv.set_reporting(true, 0);
     for (port, address, node, last_seen) in
-        [(0, 23u16, 22, 1), (2, 2011, 10, 160), (4, 4002, 1, 160)]
+        [(0, 23u16, 22, 1), (2, 2011, 10, 160), (3, 3002, 1, 160)]
     {
         let p = &mut inv.ports[port];
         p.devices[node].address = address;
@@ -1583,7 +1589,7 @@ fn sparse_reports_rotate_across_ports_and_clear_expired_slots() {
         p.devices[node].live.dirty = Field::Attributes.mask() | Field::Temperature.mask();
         p.pending |= 1 << node;
     }
-    for (method, address) in [(0x1f, 2011u16), (0x1f, 4002), (0x37, 2011), (0x37, 4002)] {
+    for (method, address) in [(0x1f, 2011u16), (0x1f, 3002), (0x37, 2011), (0x37, 3002)] {
         let reply = inv.next_report(160).unwrap();
         assert_eq!(reply.payload()[..5], [2, method, 1, 0, 0]);
         assert_eq!(reply.payload()[5..7], address.to_le_bytes());
@@ -1635,7 +1641,7 @@ fn master_and_member_target_selection_matches_stock_report_bodies() {
                     // A member on a different port consults that same global group.
                     for (p, side, flags) in [(1, 1, 0x21), (2, 2, 1), (3, 1, 0x41), (4, 2, 0x81)] {
                         let member = [group | ((side - 1) << 5), flags | 24, 60, 0, 0, 0, 0, 0];
-                        observe(&mut inv, p, 0, 1, 0x36f, &member, 1);
+                        observe(&mut inv, p.min(PORTS - 1), 0, 1, 0x36f, &member, 1);
                         let expected = if denied == side || flags & 0xc0 != 0 {
                             255
                         } else {

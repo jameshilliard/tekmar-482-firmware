@@ -51,6 +51,7 @@ pub(super) struct Output {
     gap: tpck::capture::PendingGap,
     raw_gap: tpck::capture::PendingGap,
     encoder: tpck::Encoder,
+    header: tpck::Header,
     diagnostic: bool,
     rejected: u64,
 }
@@ -71,6 +72,7 @@ impl Output {
         gap: tpck::capture::PendingGap::EMPTY,
         raw_gap: tpck::capture::PendingGap::EMPTY,
         encoder: tpck::Encoder::EMPTY,
+        header: tpck::Header::Escaped,
         diagnostic: false,
         rejected: 0,
     };
@@ -103,7 +105,28 @@ impl Output {
         self.enqueue(Kind::Result(port), tpck::TN4, data);
     }
     pub(super) fn set_header(&mut self, header: tpck::Header) {
+        self.header = header;
         self.encoder.set_header(header);
+    }
+
+    #[cfg(feature = "485")]
+    pub(super) fn stock_native(
+        &mut self,
+        p: usize,
+        body: &[u8],
+        time: tekmar_tn4_firmware::uptime::Sample,
+        errors: &mut ErrorBook,
+    ) {
+        if self.len.saturating_sub(self.traces) >= RX_WATERMARK
+            || !self.observation(
+                Kind::Rx(p as u8),
+                tpck::TN4,
+                tpck::capture::prefix(tpck::capture::NATIVE, 1 << p, time.stock_ticks()),
+                [body, &[]],
+            )
+        {
+            errors.line(p, LineError::RawValidDrop, time.millis);
+        }
     }
     pub(super) fn can_diagnose(&self) -> bool {
         !self.diagnostic && self.can_report()
@@ -295,6 +318,14 @@ impl Output {
         if !self.encoder.finished() {
             if uart.status(errors, ms) & uart0::THRE == 0 {
                 return None;
+            }
+            #[cfg(feature = "485")]
+            if !self.encoder.started() {
+                self.encoder.set_header(if r.ty == tpck::TN4 {
+                    tpck::Header::Literal
+                } else {
+                    self.header
+                });
             }
             self.encoder
                 .write_queued(r.ty, &r.payload, uart0::FIFO_BYTES, |byte| {

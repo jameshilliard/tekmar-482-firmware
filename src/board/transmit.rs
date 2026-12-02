@@ -1,6 +1,6 @@
 use super::{PINSEL0, lpc2146::gpio, read, write};
 use tekmar_tn4_firmware::diagnostics::errors::{ErrorBook, LineError};
-use tekmar_tn4_firmware::tn4::PORT_COUNT;
+use tekmar_tn4_firmware::hardware::BOARD;
 use tekmar_tn4_firmware::tn4::tx::{Action, Mode, Outcome, Request, Sender};
 
 const FIO: usize = gpio::FIO0;
@@ -8,7 +8,7 @@ const MASK: usize = FIO + gpio::MASK;
 const PIN: usize = FIO + gpio::PIN;
 const SET: usize = FIO + gpio::SET;
 const CLR: usize = FIO + gpio::CLR;
-const TX_PINS: [usize; PORT_COUNT] = [28, 13, 22, 8, 29];
+const TX_PINS: &[usize] = BOARD.tx_pins();
 
 pub(super) struct Attempt {
     sender: Sender,

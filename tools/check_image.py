@@ -7,8 +7,7 @@ from pathlib import Path
 
 from firmware_info import FIRMWARE_INFO, FIRMWARE_INFO_OFFSET, TARGETS_BY_NAME, FirmwareInfo
 
-# Local build targets are intentionally separate from the release installer allowlist.
-IMAGE_TARGETS = {name: t.value for name, t in TARGETS_BY_NAME.items()} | {"485": (485, 1)}
+IMAGE_TARGETS = {name: t.value for name, t in TARGETS_BY_NAME.items()}
 
 
 def check(image: bytes, ram: bool = False, *, target: tuple[int, int], revision: str | None = None) -> None:

@@ -9,6 +9,18 @@ pub struct Sample {
     pub millis: u32,
 }
 
+impl Sample {
+    /// Original 485 timestamps count tenths of seconds, not milliseconds.
+    pub fn stock_ticks(self) -> u32 {
+        // millis wraps independently; reconstruct the fraction by subtraction.
+        self.seconds.wrapping_mul(10).wrapping_add(
+            self.millis
+                .wrapping_sub(self.seconds.wrapping_mul(MILLIS_PER_SECOND))
+                / 100,
+        )
+    }
+}
+
 #[cfg(test)]
 impl Sample {
     pub(crate) fn from_seconds(seconds: u32) -> Self {

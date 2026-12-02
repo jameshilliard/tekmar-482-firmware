@@ -97,12 +97,13 @@ At flash address `0x100`: eight ASCII bytes `TEKMARFW`, model u16 LE,
 hardware profile u16 LE, and 40 ASCII lowercase Git hex digits.
 An unstamped build uses `unversioned` followed by 29 zero bytes.
 With the ROM synchronized, `R 256 52` reads the same bytes without unlocking.
-Both shipped images use model 482. Profile 1 (`e2 01 01 00`, `482-early`)
+For model 482, profile 1 (`e2 01 01 00`, `482-early`)
 is for lots 6662 through 11474; reporting starts off and P0.7 is unused.
 Profile 2 (`e2 01 02 00`, `482-late`) reads the reporting DIP on lots
 11663 and later. The vendor does not classify the intervening lots.
-The separate [485 management image](485-uart.md) is model 485, profile 1
-(`e5 01 01 00`); it is not a qualified gateway or an automatic installation target. The
+The [four-bus 485 bridge](485-uart.md) is model 485, profile 1
+(`e5 01 01 00`). A host must use the advertised port count for operations;
+fixed-size counter replies zero-fill unused slots and gateway errors stay at source 5. The
 record identifies the installed image's intended hardware, not a silicon
 board identifier. A Git revision alone cannot select a target.
 

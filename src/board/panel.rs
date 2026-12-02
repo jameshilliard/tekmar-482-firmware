@@ -15,7 +15,7 @@ use tekmar_tn4_firmware::tn4::PORT_COUNT;
 const SCS: usize = super::lpc2146::gpio::SYSTEM_CONTROLS;
 const PINSEL2: usize = 0xe002_c014;
 const FAST_GPIO_BOTH_PORTS: u32 = 3;
-const PANEL_INPUT_MUX: u32 = (3 << 28)
+const PANEL_INPUT_MUX: u32 = (if BOARD.has_test_button() { 3 << 28 } else { 0 })
     | if BOARD.has_reporting_dip() {
         3 << 14
     } else {
@@ -24,20 +24,20 @@ const PANEL_INPUT_MUX: u32 = (3 << 28)
 const TRACE_ENABLE: u32 = 1 << 3;
 pub(super) const DIP_INPUT: u8 = 1;
 const TEST_INPUT: u8 = 1 << 1;
-const LED_COUNT: usize = PORT_COUNT + 1;
+const LED_COUNT: usize = PINS.len();
 const ALL_LEDS: u8 = (1 << LED_COUNT) - 1;
 const ACTIVITY_HOLD_US: u32 = 60_000_000;
 const PWM_OUTPUT_CONTROL: usize = 0x4c;
 const BUTTON: u32 = 1 << 14;
 // Do not claim, drive, or interpret P0.7 on early boards.
 const DIP_PIN: u32 = 1 << 7;
-const PANEL_PINS: u32 = BUTTON
+const PANEL_PINS: u32 = (if BOARD.has_test_button() { BUTTON } else { 0 })
     | if BOARD.has_reporting_dip() {
         DIP_PIN
     } else {
         0
     };
-const PINS: [u32; LED_COUNT] = [22, 21, 18, 23, 25, 16];
+const PINS: &[u32] = BOARD.panel_leds();
 const PWM: usize = 0xe001_4000;
 const PWM_POWER: u32 = 1 << 5;
 const STEP_US: u32 = 500_000;
@@ -54,7 +54,8 @@ fn pins(logical: u8) -> u32 {
 
 fn inputs() -> u8 {
     let low = !read(FIO0 + PIN);
-    u8::from(BOARD.has_reporting_dip() && low & DIP_PIN != 0) | (u8::from(low & BUTTON != 0) << 1)
+    u8::from(BOARD.has_reporting_dip() && low & DIP_PIN != 0)
+        | (u8::from(BOARD.has_test_button() && low & BUTTON != 0) << 1)
 }
 
 pub(crate) fn now() -> u32 {
@@ -62,6 +63,8 @@ pub(crate) fn now() -> u32 {
 }
 
 pub struct Panel {
+    #[cfg(feature = "485")]
+    host: host485::Panel,
     saved_scs: u32,
     saved_mux: u32,
     saved_mux2: u32,
@@ -110,6 +113,8 @@ impl Panel {
         write(PWM + timer::CONTROL, timer::ENABLE);
         let boot = inputs();
         Self {
+            #[cfg(feature = "485")]
+            host: host485::Panel::init(),
             saved_scs,
             saved_mux,
             saved_mux2,
@@ -143,6 +148,21 @@ impl Panel {
         self.show(1);
     }
 
+    #[cfg(feature = "485")]
+    pub fn indicator(&self, system: bool, on: bool) {
+        self.host.indicator(system, on);
+    }
+
+    #[cfg(feature = "485")]
+    pub fn contact(&self, channel: u8) -> Option<bool> {
+        self.host.contact(channel)
+    }
+
+    #[cfg(feature = "485")]
+    pub fn stock_report(&mut self) -> Option<tekmar_tn4_firmware::trpc::Reply> {
+        self.host.report()
+    }
+
     pub fn observe(&mut self, port: usize) {
         if let Some(seen) = self.activity.get_mut(port) {
             *seen = Some(now());
@@ -163,6 +183,8 @@ impl Panel {
             return;
         };
         let stable = self.inputs.stable();
+        #[cfg(feature = "485")]
+        self.host.poll(time);
         if changed & DIP_INPUT != 0 {
             self.dip_changes = self.dip_changes.saturating_add(1);
         }
@@ -190,7 +212,7 @@ impl Panel {
                 self.test_start = None;
             }
         }
-        self.show(mask);
+        self.show(mask & ALL_LEDS);
     }
 
     pub fn reporting_at_boot(&self) -> bool {
@@ -217,6 +239,8 @@ impl Panel {
     }
 
     pub fn stop(&mut self) {
+        #[cfg(feature = "485")]
+        self.host.stop();
         self.show(0);
         write(PWM + timer::CONTROL, 0);
         write(
@@ -239,3 +263,6 @@ impl Panel {
         write(SCS, self.saved_scs);
     }
 }
+
+#[cfg(feature = "485")]
+mod host485;

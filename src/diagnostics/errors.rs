@@ -2,8 +2,9 @@
 use crate::report_cursor::ReportCursor;
 use crate::tn4::{PORT_COUNT, tx::Outcome};
 
-pub const GATEWAY: u8 = PORT_COUNT as u8;
-pub const ALL_SOURCES: u8 = (1 << (PORT_COUNT + 1)) - 1;
+const HOST_SOURCE: usize = super::WIRE_PORTS;
+pub const GATEWAY: u8 = HOST_SOURCE as u8;
+pub const ALL_SOURCES: u8 = crate::tn4::ALL_PORTS_MASK | (1 << GATEWAY);
 pub const REPORT_BYTES: usize = 2 + size_of::<u32>() + size_of::<u64>();
 
 #[derive(Clone, Copy)]
@@ -58,12 +59,12 @@ pub enum HostError {
 
 const LINE_KEYS: usize = LineError::NativeReadDrop as usize - LineError::Stuffing as usize + 1;
 const HOST_KEYS: usize = HostError::UartOutputDrop as usize - HostError::UartOverrun as usize + 1;
-const SOURCES: usize = PORT_COUNT + 1;
-const KEYS: usize = PORT_COUNT * LINE_KEYS + HOST_KEYS;
+const SOURCES: usize = HOST_SOURCE + 1;
+const KEYS: usize = HOST_SOURCE * LINE_KEYS + HOST_KEYS;
 const _: () = assert!(HOST_KEYS <= LINE_KEYS && LINE_KEYS <= u32::BITS as usize);
 
 fn first_code(source: usize) -> u8 {
-    if source == PORT_COUNT {
+    if source == HOST_SOURCE {
         HostError::UartOverrun as u8
     } else {
         LineError::Stuffing as u8
@@ -140,7 +141,7 @@ impl ErrorBook {
             return;
         }
         self.observe(
-            PORT_COUNT,
+            HOST_SOURCE,
             code as usize - HostError::UartOverrun as usize,
             ms,
             amount,
@@ -170,8 +171,8 @@ impl ErrorBook {
     pub fn read(&self, source: u8, code: u8) -> Option<[u8; REPORT_BYTES]> {
         let source = usize::from(source);
         let keys = match source {
-            ..PORT_COUNT => LINE_KEYS,
-            PORT_COUNT => HOST_KEYS,
+            p if p < PORT_COUNT => LINE_KEYS,
+            HOST_SOURCE => HOST_KEYS,
             _ => return None,
         };
         let offset = usize::from(code.checked_sub(first_code(source))?);
@@ -225,8 +226,8 @@ mod tests {
             [1, 2, 255, 255, 255, 255, 1, 0, 0, 0, 0, 0, 0, 0]
         );
         assert!(e.read(5, 2).is_none() && e.read(1, 0x80).is_none() && e.read(6, 1).is_none());
-        e.line(4, LineError::NativeReadDrop, 10);
-        assert_eq!(&e.read(4, 0x12).unwrap()[6..], &1u64.to_le_bytes());
+        e.line(3, LineError::NativeReadDrop, 10);
+        assert_eq!(&e.read(3, 0x12).unwrap()[6..], &1u64.to_le_bytes());
         assert!(e.next_report().is_none());
         e.set_mask(0x23);
         assert!(e.next_report().is_none()); // Enabling is not a replay.
@@ -252,12 +253,12 @@ mod tests {
         e.set_mask(ALL_SOURCES);
         e.line(0, LineError::Stuffing, 1);
         e.line(0, LineError::NativeReadDrop, 2);
-        e.line(4, LineError::TxMissedTiming, 3);
+        e.line(3, LineError::TxMissedTiming, 3);
         e.host(HostError::AddressNoticeDrop, 4);
         assert_eq!(e.next_report().unwrap()[..2], [0, 1]);
         e.line(0, LineError::Stuffing, 5);
         assert_eq!(e.next_report().unwrap()[..2], [0, 18]);
-        assert_eq!(e.next_report().unwrap()[..2], [4, 13]);
+        assert_eq!(e.next_report().unwrap()[..2], [3, 13]);
         e.set_mask(ALL_SOURCES & !(1 << GATEWAY));
         e.set_mask(ALL_SOURCES);
         assert_eq!(

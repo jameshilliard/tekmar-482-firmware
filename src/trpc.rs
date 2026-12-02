@@ -235,20 +235,6 @@ impl<'a> Call<'a> {
         };
         Some(reply)
     }
-
-    /// Identification and ROM handoff only; the 485 management target owns no buses.
-    #[cfg(feature = "485")]
-    pub fn uart_management(&self) -> Option<Reply> {
-        if let Some(version) = GatewayVersion::from_method(self.method) {
-            return (self.service == REQUEST && matches!(self.body.len(), 0 | 2))
-                .then(|| self.ok(&version.word()));
-        }
-        if self.method == BRIDGE_CAPABILITIES && self.service == REQUEST && self.body.is_empty() {
-            return Some(self.ok(&[BRIDGE_VERSION, 0, 0, FEATURE_ROM_UPDATE]));
-        }
-        self.management(false, false)
-            .or_else(|| Some(self.unsupported()))
-    }
 }
 
 #[cfg(test)]

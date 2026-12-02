@@ -5,32 +5,16 @@ use core::{arch::global_asm, ptr};
 
 global_asm!(include_str!("startup.S"), options(raw));
 mod runtime;
-#[cfg(not(feature = "485"))]
 use board::probe as application;
-#[cfg(feature = "485")]
-use board::uart485 as application;
 
 mod board {
     use super::ptr;
     pub(super) mod baud;
-    #[cfg_attr(
-        feature = "485",
-        allow(
-            dead_code,
-            reason = "the 485 management target does not own tN4 interfaces"
-        )
-    )]
     mod lpc2146;
-    #[cfg(not(feature = "485"))]
     mod output;
-    #[cfg(not(feature = "485"))]
     pub mod panel;
-    #[cfg(not(feature = "485"))]
     pub mod probe;
-    #[cfg(not(feature = "485"))]
     mod transmit;
-    #[cfg(feature = "485")]
-    pub(crate) mod uart485;
 
     const MAMCR: usize = 0xe01f_c000;
     const MAMTIM: usize = 0xe01f_c004;
@@ -96,16 +80,13 @@ mod board {
         write(uart0::TER, uart0::TX_ENABLE);
     }
 
-    #[cfg(not(feature = "485"))]
     use tekmar_tn4_firmware::diagnostics::errors::{ErrorBook, HostError};
 
-    #[cfg(not(feature = "485"))]
     #[derive(Default)]
     struct UartRx {
         damaged: bool,
     }
 
-    #[cfg(not(feature = "485"))]
     impl UartRx {
         // LSR clears receive error flags even when read just to check TX readiness.
         fn status(&mut self, errors: &mut ErrorBook, ms: u32) -> u32 {

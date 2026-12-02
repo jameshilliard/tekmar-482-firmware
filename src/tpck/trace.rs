@@ -6,4 +6,5 @@ pub const DISCOVERY: u8 = 2;
 pub const PROBE: u8 = 3;
 pub const STAGE_COMMAND: u8 = 4;
 pub const SERVICE_FRAME: u8 = 5;
+pub const STOCK_HOST: u8 = 6;
 pub const UNKNOWN_ORIGIN: u8 = u8::MAX;

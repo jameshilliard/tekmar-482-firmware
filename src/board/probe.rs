@@ -53,6 +53,7 @@ const INPUTS: [CaptureInput; PORT_COUNT] = [
     CaptureInput::new(11, CaptureTimer::Timer1, 1),
     CaptureInput::new(6, CaptureTimer::Timer0, 2),
     CaptureInput::new(10, CaptureTimer::Timer1, 0),
+    #[cfg(not(feature = "485"))]
     CaptureInput::new(2, CaptureTimer::Timer0, 0),
 ];
 
@@ -84,6 +85,10 @@ impl Capture {
         for t in TIMERS {
             write(t + TCR, timer::RESET); // stop and reset counter and prescaler
             write(t + MCR, 0);
+            write(
+                t + timer::EXTERNAL_MATCH,
+                read(t + timer::EXTERNAL_MATCH) & timer::MATCH_LEVELS,
+            );
             write(t + CCR, 0);
             write(t + CTCR, 0); // timer mode, not external event counter
             write(t + PR, PRESCALE_MICROSECONDS); // 48 MHz peripheral clock -> microseconds

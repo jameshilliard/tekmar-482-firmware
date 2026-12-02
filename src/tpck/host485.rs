@@ -10,6 +10,47 @@ const SIGNAL_TEST: u8 = 2;
 const NATIVE_SERVICE: u8 = 0;
 const UNKNOWN: u8 = 0xff;
 const CONTACT_COUNT: u8 = 3;
+pub const INVALID_RECORD: u8 = 1;
+
+/// One pending stock request per physical line. Mask admission is atomic;
+/// 0x3f is the stock broadcast, not port index 63.
+pub struct NativeQueue([Option<crate::tn4::tx::Request>; crate::tn4::PORT_COUNT]);
+
+impl NativeQueue {
+    pub const EMPTY: Self = Self([const { None }; crate::tn4::PORT_COUNT]);
+
+    pub fn submit(&mut self, selector: u8, body: &[u8]) -> bool {
+        let mask = selector & crate::tn4::ALL_PORTS_MASK;
+        if mask == 0
+            || self
+                .0
+                .iter()
+                .enumerate()
+                .any(|(p, slot)| mask & (1 << p) != 0 && slot.is_some())
+        {
+            return false;
+        }
+        let Some(request) = crate::tn4::tx::Request::new(0, body) else {
+            return false;
+        };
+        for (p, slot) in self.0.iter_mut().enumerate() {
+            if mask & (1 << p) != 0 {
+                let mut req = request.clone();
+                req.port = p as u8;
+                *slot = Some(req);
+            }
+        }
+        true
+    }
+
+    pub fn pending(&self, p: usize) -> bool {
+        self.0.get(p).is_some_and(Option::is_some)
+    }
+
+    pub fn take(&mut self, p: usize) -> Option<crate::tn4::tx::Request> {
+        self.0.get_mut(p)?.take()
+    }
+}
 
 #[derive(Clone, Copy)]
 #[repr(u32)]
@@ -100,6 +141,11 @@ pub struct Host {
 }
 
 impl Host {
+    pub fn set_header(&mut self, header: Header) {
+        self.prefix = None;
+        self.decoder.set_header(header);
+    }
+
     pub fn idle(&self) -> bool {
         self.decoder.idle()
     }
@@ -110,6 +156,9 @@ impl Host {
     }
 
     pub fn push(&mut self, byte: u8, mut fault: impl FnMut(HostError)) -> Option<Packet<'_>> {
+        if self.decoder.header == Header::Literal {
+            return self.decoder.push(byte, fault);
+        }
         // The only stock 485 packets long enough for a reserved length are
         // type 1 (10..73 bytes). 2f 01 and 35 01 therefore mean literal
         // lengths; 2f followed by a reserved byte is an escaped 482 length.

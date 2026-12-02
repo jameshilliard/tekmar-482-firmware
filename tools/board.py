@@ -118,8 +118,10 @@ async def check_panel_input(port, initial, which, seconds):
 async def panel(port, test=False, *, check_input=None, seconds=60):
     await identify(port)
     target = FirmwareTarget(FirmwareInfo.decode(await call(port, 4)).target)
-    if check_input == "dip" and target is FirmwareTarget.EARLY_482:
-        raise RuntimeError("the early 482 has no reporting DIP")
+    if check_input == "dip" and target is not FirmwareTarget.LATE_482:
+        raise RuntimeError(f"{target.slug} has no reporting DIP")
+    if check_input == "test" and target is FirmwareTarget.GATEWAY_485:
+        raise RuntimeError("the 485 reset button is not a 482 Test button")
     state = await panel_state(port)
     dip = (f"DIP at boot={state.boot & 1} now={state.inputs & 1} DIP_changes={state.changes}"
            if target is FirmwareTarget.LATE_482 else "no reporting DIP")
@@ -141,9 +143,10 @@ async def panel(port, test=False, *, check_input=None, seconds=60):
         if not observed or observed[-1] != state.pins:
             observed.append(state.pins)
         await asyncio.sleep(0.06)
-    if state.test or observed != [1, 2, 4, 8, 16, 32]:
+    lamps = target.ports + int(target is not FirmwareTarget.GATEWAY_485)
+    if state.test or observed != [1 << i for i in range(lamps)]:
         raise RuntimeError(f"incomplete LED sweep: {observed}")
-    print("LED GPIO readback passed: bus 0, 1, 2, 3, 4, Test.")
+    print(f"{target.slug}: {lamps} lamp GPIOs verified.")
 
 
 async def identify(port, *, management_only_ok=False):
@@ -160,7 +163,7 @@ async def identify(port, *, management_only_ok=False):
     finally:
         port.decoder.strict = True
     management_only = management_only_ok and caps == bytes((WIRE_VERSION, 0, 0, 2))
-    if len(caps) < 4 or caps[1] > 1 or (caps[2] != 5 and not management_only):
+    if len(caps) < 4 or caps[1] > 1 or (caps[2] not in {t.ports for t in FirmwareTarget} and not management_only):
         raise RuntimeError("missing binary bridge capabilities")
     if caps[0] != WIRE_VERSION:
         raise RuntimeError(f"unsupported custom bridge wire version {caps[0]}; expected {WIRE_VERSION}")
@@ -192,11 +195,11 @@ async def request(port, enter_isp, *, target=None):
 
 
 async def probe(port):
-    await identify(port)
+    caps = await identify(port)
     first = CAPTURE_COUNTERS.unpack(await call(port, 10))
     await asyncio.sleep(1)
     second = CAPTURE_COUNTERS.unpack(await call(port, 10))
-    for p in range(5):
+    for p in range(caps[2]):
         print(f"Port {p}: {second[2+p]-first[2+p]} edges; last tick {second[7+p]}")
 
 
@@ -208,9 +211,9 @@ async def monitor(port, seconds, *, diagnostics=False, tx=None, on_record=None,
     caps = await identify(port)
     if not caps[3] & 1:
         raise RuntimeError("Raw mode not available")
-    if tx and (tx[0] not in range(5) or len(tx[1]) < 4 or len(tx[1]) != 4 + (tx[1][3] & 63)):
+    if tx and (tx[0] not in range(caps[2]) or len(tx[1]) < 4 or len(tx[1]) != 4 + (tx[1][3] & 63)):
         raise ValueError("invalid native frame")
-    if ack_port is not None and ack_port not in range(5):
+    if ack_port is not None and ack_port not in range(caps[2]):
         raise ValueError("invalid ACK port")
     result = None
     with (save_capture.open("xb") if save_capture is not None else nullcontext()) as archive:
@@ -247,7 +250,7 @@ async def monitor(port, seconds, *, diagnostics=False, tx=None, on_record=None,
     if tx and result != bytes([0]) and (require_peer or result != bytes([2, 1])):
         raise RuntimeError(f"send not confirmed: {result!r}")
     if diagnostics:
-        for p in range(5):
+        for p in range(caps[2]):
             actual, valid, invalid = PORT_DROPS.unpack(await call(port, 3, bytes([p])))
             if actual != p:
                 raise RuntimeError("wrong stats port")
@@ -292,7 +295,7 @@ async def main() -> int:
     try:
         async with connect(args.port, args.baud) as port:
             if args.action == "echo-test":
-                await echo_test(port, range(5) if args.bus is None else [args.bus])
+                await echo_test(port, range((await identify(port))[2]) if args.bus is None else [args.bus])
             elif args.action == "send":
                 await monitor(port, args.seconds, tx=(int(args.tx[0]), bytes.fromhex(args.tx[1])),
                               save_capture=args.save_capture)

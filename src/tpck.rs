@@ -15,7 +15,7 @@ pub const TRPC: u8 = 6;
 /// Custom diagnostic records; never a Send or a Normal-mode application packet.
 pub const NORMAL_TRACE: u8 = 0xd0;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Packet<'a> {
     pub kind: u8,
     pub data: &'a [u8],

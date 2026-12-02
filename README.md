@@ -41,11 +41,10 @@ and 187500 baud in the emulator. It tests all five capture/TX paths, UART
 backpressure, panel deadlines, stack headroom and the handoff to ROM.
 Neither compilation nor emulation writes a physical device.
 
-For the **485 MCU**, `make image-485` builds a separate [management-only
-flash image](docs/485-uart.md) at `target/images/485.hex` and `485.bin`.
-`make check-485` boots the flash build in the emulator at both UART
-rates; the SRAM trial is optional. The 485 build does not yet operate the
-tN4 buses and is not included in the Python distribution or automatic updates.
+For the **485 MCU**, `make image-485` builds the [four-port bridge](docs/485-uart.md)
+as `target/images/485.hex` and `485.bin`. It runs the same Normal and Raw bridge
+as the two 482 variants, with a different pin map and an additional stock
+485 UART interface. `make check-485` exercises both protocols at both UART rates.
 
 **No target executable may contain a reachable Rust panic.** The board
 linker requires the shared bare-metal panic handler, which calls an

@@ -301,7 +301,7 @@ mod tests {
                 let mut body = [fill; 67];
                 body[3] = (fill & 0xc0) | len as u8;
                 let body = &body[..4 + len];
-                let request = Request::new(4, body).unwrap();
+                let request = Request::new(crate::tn4::LAST_PORT, body).unwrap();
                 let mut bits = Protected::new(&request);
                 let (mut run, mut last, mut remainder) = (1, true, 0x4599u16);
                 for i in 0..(body.len() * 8 + 15) {

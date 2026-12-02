@@ -6,8 +6,10 @@ pub mod errors;
 pub mod timing;
 pub mod traffic;
 
+/// Fixed diagnostic wire slots; unpopulated field ports are zero, never GPIOs.
+pub const WIRE_PORTS: usize = 5;
 pub const CAPTURE_BYTES: usize =
-    (2 + PORT_COUNT) * size_of::<u32>() + PORT_COUNT * size_of::<u64>();
+    (2 + WIRE_PORTS) * size_of::<u32>() + WIRE_PORTS * size_of::<u64>();
 pub const PANEL_BYTES: usize = 5 * size_of::<u32>() + 2 * size_of::<u64>();
 
 fn pack<const N: usize>(parts: &[&[u8]]) -> [u8; N] {
@@ -25,8 +27,15 @@ pub fn port_drops(port: u8, counts: [u64; 2]) -> [u8; 1 + 2 * size_of::<u64>()] 
     pack(&[&[port], counts.map(u64::to_le_bytes).as_flattened()])
 }
 
-pub fn trace_drops(mask: u8, counts: [u64; PORT_COUNT]) -> [u8; 1 + PORT_COUNT * size_of::<u64>()] {
-    pack(&[&[mask], counts.map(u64::to_le_bytes).as_flattened()])
+fn wire_slots<T: Copy + Default>(values: [T; PORT_COUNT]) -> [T; WIRE_PORTS] {
+    core::array::from_fn(|p| values.get(p).copied().unwrap_or_default())
+}
+
+pub fn trace_drops(mask: u8, counts: [u64; PORT_COUNT]) -> [u8; 1 + WIRE_PORTS * size_of::<u64>()] {
+    pack(&[
+        &[mask],
+        wire_slots(counts).map(u64::to_le_bytes).as_flattened(),
+    ])
 }
 
 pub fn panel(inputs: [u32; 2], counts: [u64; 2], outputs: [u32; 3]) -> [u8; PANEL_BYTES] {
@@ -44,8 +53,8 @@ pub fn capture(
 ) -> [u8; CAPTURE_BYTES] {
     pack(&[
         timers.map(u32::to_le_bytes).as_flattened(),
-        edges.map(u64::to_le_bytes).as_flattened(),
-        ticks.map(u32::to_le_bytes).as_flattened(),
+        wire_slots(edges).map(u64::to_le_bytes).as_flattened(),
+        wire_slots(ticks).map(u32::to_le_bytes).as_flattened(),
     ])
 }
 
@@ -62,19 +71,22 @@ mod tests {
         assert_eq!(drops[0], 4);
         assert_eq!(drops[1..9], LE);
         assert_eq!(drops[9..], [255; 8]);
-        let trace = trace_drops(31, [0, 1, 2, 3, HIGH]);
+        let counts = [HIGH; PORT_COUNT];
+        let trace = trace_drops(crate::tn4::ALL_PORTS_MASK, counts);
         assert_eq!(trace.len(), 41);
-        assert_eq!(trace[0], 31);
-        assert_eq!(trace[33..], LE);
+        assert_eq!(trace[0], crate::tn4::ALL_PORTS_MASK);
+        assert_eq!(trace[1..9], LE);
+        assert!(trace[1 + 8 * PORT_COUNT..].iter().all(|&byte| byte == 0));
         let p = panel([2, 1], [u64::MAX, HIGH], [17, 3, 1]);
         assert_eq!(p.len(), 36);
         assert_eq!(p[8..16], [255; 8]);
         assert_eq!(p[16..24], LE);
         assert_eq!(p[24..], [17, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0]);
-        let c = capture([1, u32::MAX], [0, 1, 2, 3, HIGH], [0xfe; PORT_COUNT]);
+        let c = capture([1, u32::MAX], counts, [0xfe; PORT_COUNT]);
         assert_eq!(c.len(), 68);
         assert_eq!(c[4..8], [255; 4]);
-        assert_eq!(c[40..48], LE);
+        assert_eq!(c[8..16], LE);
+        assert!(c[8 + 8 * PORT_COUNT..48].iter().all(|&byte| byte == 0));
         assert_eq!(c[48..52], [0xfe, 0, 0, 0]);
     }
 }

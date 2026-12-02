@@ -25,10 +25,22 @@ class Decoder:
         self.literal_header = literal_header
         self.strict = True
         self.active = self.escaped = False
+        self.length_prefix = None
         self.buf = bytearray()
 
     def feed(self, chunk):
         for b in chunk:
+            if self.length_prefix is not None:
+                prefix, self.length_prefix = self.length_prefix, None
+                if b == 1:
+                    self.buf.append(prefix)  # stock 485 literal length followed by type 1
+                elif prefix == ESC and b in (SOF, EOF, ESC):
+                    self.escaped = True
+                else:
+                    self.active = False
+            elif self.active and not self.literal_header and not self.buf and b in (ESC, EOF):
+                self.length_prefix = b
+                continue
             if self.active and self.literal_header and len(self.buf) < 2:
                 self.buf.append(b)
             elif not self.escaped and b == SOF:

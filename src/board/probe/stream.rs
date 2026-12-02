@@ -1,4 +1,4 @@
-use super::super::baud::Acquisition;
+use super::super::baud::{Acquisition, Decoder};
 use super::super::lpc2146::{timer, uart0};
 use super::super::output::{Kind, Output};
 use super::super::panel::Panel;
@@ -107,6 +107,8 @@ enum NormalTx {
     Idle,
     Probe(BlockProbe),
     HostOperation,
+    #[cfg(feature = "485")]
+    StockHost,
     Discovery(LineProbe),
     Setting,
     Broadcast(Broadcast),
@@ -120,6 +122,8 @@ impl NormalTx {
             Self::Discovery(_) => trace::DISCOVERY,
             Self::Probe(_) => trace::PROBE,
             Self::HostOperation => operation.trace_origin(),
+            #[cfg(feature = "485")]
+            Self::StockHost => trace::STOCK_HOST,
             Self::Idle => trace::UNKNOWN_ORIGIN,
         }
     }
@@ -255,7 +259,9 @@ pub(crate) async fn run(resources: BootResources) -> ! {
     let mut stuck = [false; PORT_COUNT];
     inventory.set_reporting(panel.reporting_at_boot(), 0);
     let mut bus = Receivers::start();
-    let mut decoder = tpck::Decoder::default();
+    let mut decoder = Decoder::default();
+    #[cfg(feature = "485")]
+    let mut stock_queue = tpck::host485::NativeQueue::EMPTY;
     let mut baud = Acquisition::new();
     let mut mode = tpck::mode::Selection::NORMAL;
     let mut trace_mask = 0u8;
@@ -330,6 +336,8 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                     errors,
                 );
             } else if !reboot && !local_echo {
+                #[cfg(feature = "485")]
+                out.stock_native(p, body, time, errors);
                 if trace_mask & (1 << p) != 0 {
                     out.trace(
                         capture::NATIVE,
@@ -425,16 +433,25 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             if !raw && !reboot {
                 let foreground = inventory.has_command(p) || inventory.has_broadcast(p);
                 let read_active = read_mask & (1 << p) != 0;
+                #[cfg(feature = "485")]
+                let stock_pending = stock_queue.pending(p);
+                #[cfg(not(feature = "485"))]
+                let stock_pending = false;
                 let host_read = read_active && reads[p].queued();
                 let discovery = inventory.line(p).pending();
                 inventory.command_expire(p, seconds);
                 let cancel = match owner[p] {
                     NormalTx::Probe(probe) => {
-                        foreground || read_active || !inventory.probe_current(probe, seconds)
+                        foreground
+                            || read_active
+                            || stock_pending
+                            || !inventory.probe_current(probe, seconds)
                     }
                     NormalTx::Idle => false,
+                    #[cfg(feature = "485")]
+                    NormalTx::StockHost => false,
                     NormalTx::Discovery(probe) => {
-                        foreground || read_active || discovery != Some(probe)
+                        foreground || read_active || stock_pending || discovery != Some(probe)
                     }
                     NormalTx::HostOperation => foreground || !host_read,
                     NormalTx::Setting => inventory.command_finished(p),
@@ -459,6 +476,22 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                     out.boundary(Kind::Fence, result.payload());
                     inventory.end_native_edit(p, seconds);
                     read_mask &= !(1 << p);
+                }
+                #[cfg(feature = "485")]
+                if !foreground
+                    && !host_read
+                    && sending[p].is_none()
+                    && !response[p].busy()
+                    && let Some(req) = stock_queue.take(p)
+                {
+                    response_pin[p] = None;
+                    sending[p] =
+                        Attempt::new(&req, INPUTS[p].pin, t, Mode::Normal, errors, time.millis);
+                    if sending[p].is_some() {
+                        owner[p] = NormalTx::StockHost;
+                    } else {
+                        out.enqueue(Kind::Control, tpck::TN4, &[tpck::host485::INVALID_RECORD]);
+                    }
                 }
                 if (foreground || host_read || discovery.is_some() || inventory.has_reads(p))
                     && sending[p].is_none()
@@ -559,6 +592,13 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                     continue;
                 };
                 let result = completion.outcome;
+                #[cfg(feature = "485")]
+                if !raw
+                    && matches!(owner[p], NormalTx::StockHost)
+                    && matches!(result, Outcome::Ack | Outcome::NoAck)
+                {
+                    out.stock_native(p, attempt.body(), time, errors);
+                }
                 traffic.transmitted(p, attempt.body(), result);
                 if let Some(code) = LineError::from_outcome(result) {
                     errors.line(p, code, time.millis);
@@ -675,6 +715,38 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                         errors.host(code, time.millis);
                     }) {
                         baud.accepted();
+                        #[cfg(feature = "485")]
+                        if !raw {
+                            use tpck::host485::{Input, PrivateAction, classify};
+                            match classify(packet) {
+                                Some(Input::Private(call)) => {
+                                    match call.handle(|channel| panel.contact(channel)) {
+                                        Some(PrivateAction::Reply(r)) => {
+                                            out.enqueue(Kind::Control, tpck::TRPC, r.payload());
+                                        }
+                                        Some(PrivateAction::Indicator { system, on }) => {
+                                            panel.indicator(system, on)
+                                        }
+                                        None => {}
+                                    }
+                                    break 'receive;
+                                }
+                                Some(Input::Native { selector, body })
+                                    if stock_queue.submit(selector, body) =>
+                                {
+                                    break 'receive;
+                                }
+                                _ if packet.kind == tpck::TN4 => {
+                                    out.enqueue(
+                                        Kind::Control,
+                                        tpck::TN4,
+                                        &[tpck::host485::INVALID_RECORD],
+                                    );
+                                    break 'receive;
+                                }
+                                _ => {}
+                            }
+                        }
                         if packet.kind == tpck::TN4 {
                             if raw && let [capture::NATIVE, port, ..] = packet.data {
                                 let p = usize::from(*port);
@@ -756,6 +828,10 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                                 || inventory.has_mode_requests()
                                 || read_mask != 0
                                 || (0..PORT_COUNT).any(|p| {
+                                    #[cfg(feature = "485")]
+                                    if stock_queue.pending(p) {
+                                        return true;
+                                    }
                                     inventory.has_command(p) || inventory.has_broadcast(p)
                                 })
                                 || occupied.contains(&true)
@@ -890,11 +966,9 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                                 (method::ERROR_REPORTING, service::REQUEST, []) => {
                                     call.ok(&[errors.mask()])
                                 }
-                                (
-                                    method::ERROR_REPORTING,
-                                    service::UPDATE,
-                                    [mask @ 0..=ALL_SOURCES],
-                                ) => {
+                                (method::ERROR_REPORTING, service::UPDATE, [mask])
+                                    if mask & !ALL_SOURCES == 0 =>
+                                {
                                     errors.set_mask(*mask);
                                     call.ok(&[*mask])
                                 }
@@ -981,6 +1055,14 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             }
         }
         let raw = mode.raw();
+        #[cfg(feature = "485")]
+        if !raw
+            && !reboot
+            && out.can_report()
+            && let Some(reply) = panel.stock_report()
+        {
+            out.enqueue(Kind::Control, tpck::TRPC, reply.payload());
+        }
         if !raw
             && !reboot
             && out.can_receive()
