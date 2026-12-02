@@ -105,6 +105,19 @@ mode at `0x40001000`. This exercises the protocol on real hardware without any
 flash erase/program command. Power cycling normally returns to the application
 installed in flash, not the RAM trial.
 
+Each release flash image also carries the same small, SRAM-linked ISP
+inspector for the [Python installer](https://github.com/jameshilliard/tekmar-tn4).
+It is data to the running application, not a second bootloader. In an
+already confirmed, unprotected LPC2146 ROM session the host uploads the
+packaged inspector and verifies it in SRAM before execution.
+`HASH` returns SHA-256 of physical flash from zero to a specified end;
+`DUMP` hashes all 256 KiB and also returns the 64 application-vector
+bytes overlaid by ROM ISP. The host reads the remainder with ordinary
+ISP reads and verifies it against the full digest before saving a backup.
+Both operations return directly to ROM ISP. Neither starts the flash
+application, erases a sector, or writes flash. See [NXP UM10139,
+chapter 21](https://www.nxp.com/docs/en/user-guide/UM10139.pdf#page=298).
+
 The Python host tools use asyncio and serialx. In a fresh ISP session,
 `uv run --script tools/backup.py PORT STOCK.bin NEW_DIRECTORY` reads user
 flash twice at 9600 baud, verifies the data checksums and checks the chip ID.
