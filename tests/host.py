@@ -15,11 +15,25 @@ from pathlib import Path
 
 HELPER = Path(__file__).resolve().parents[1] / "tools/board.py"
 sys.path.insert(0, str(HELPER.parent))
-from frames import encode
+from frames import encode, replay
 from board import PanelState, ECHO_QUERY
 
 
 class HelperTest(unittest.TestCase):
+    def test_binary_replay(self):
+        message = encode(1, bytes.fromhex("0003190000007d7123420582"), literal_header=True)
+        [row] = replay([message[:3], message[3:]])
+        self.assertIn("id=0x3d7", row)
+        self.assertIn("body=7d7123420582", row)
+        [invalid] = replay([encode(1, bytes.fromhex("040200000000020900ab80"))])
+        self.assertIn("bit_count=9 bits=ab80", invalid)
+        for packet in (message[:-1], message[:-2] + bytes([message[-2] ^ 1, message[-1]]),
+                       encode(1, bytes.fromhex("040200000000020900ab81")),
+                       encode(1, bytes.fromhex("0003190000007d71234205")),
+                       encode(1, b"\x80\x00")):
+            with self.assertRaises(ValueError):
+                list(replay([packet]))
+
     def start_helper(self, action, *args):
         master, slave = os.openpty()
         for fd in (master, slave):

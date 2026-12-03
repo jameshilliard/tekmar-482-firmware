@@ -46,8 +46,6 @@ check: $(addprefix check-,$(FLASH_BOARDS))
 	cargo fmt --check
 	RUSTC_BOOTSTRAP=1 python3 tests/panic_guard.py
 	uv run --script tests/host.py
-	python3 tests/payload_test.py
-	python3 tests/edit_vectors.py
 	uv run --script tests/backup_test.py
 
 check-ram: ram-trial

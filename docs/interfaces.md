@@ -55,7 +55,9 @@ uv run --script tools/ram_trial.py "$PORT" \
 The helper negotiates Raw mode, listens on all five lines and requests
 Normal mode when finished. By default it neither sends a frame nor
 acknowledges incoming traffic. The archive contains binary TPCK Raw
-records: the same decoder handles live and replayed traffic. Extended
+records: the board tool shows frame headers and bytes. To decode application
+fields in the same file, run `tekmar-tn4 decode-capture capture.tpck --json`
+with the [Python client](https://github.com/jameshilliard/tekmar-tn4). Extended
 Raw includes the ACK and early-start flags from Normal trace. Invalid
 captures are diagnostics, not device updates. See the [packet layouts and
 ordering](tpck-bridge.md) and the [native tN4 payload catalog](tn4-frames.md).

@@ -3,8 +3,6 @@
 import argparse
 from pathlib import Path
 
-from payloads import details
-
 SOF, EOF, ESC = 0xCA, 0x35, 0x2F
 LOCAL_ECHO = 1 << 2
 
@@ -96,8 +94,8 @@ def describe(data):
         return (
             f"port={port} end_ms={int.from_bytes(data[2:6], 'little')} "
             f"id=0x{mid:03x} subnet={(header >> 12) & 255} node={(header >> 6) & 63} "
-            f"body={body.hex()}{flags} {details(mid, body[4:])}"
-        ).rstrip()
+            f"body={body.hex()}{flags}"
+        )
     if kind == 4 and len(data) >= 9:
         count = int.from_bytes(data[7:9], "little")
         if len(data) != 9 + (count + 7) // 8 or (
