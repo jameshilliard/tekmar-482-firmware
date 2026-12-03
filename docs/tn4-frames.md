@@ -8,7 +8,7 @@ example, native `0x31f` is a remote clock report, not a request to read the
 
 The catalog below covers the 62 message IDs registered in the 483 SW 11
 `message_types.rb` and `message_types_in.rb` registries. The [host
-decoder](https://github.com/jameshilliard/tekmar-tn4/blob/master/src/tekmar_tn4/native_payloads/__init__.py) recognizes all 62. A registration is evidence
+decoder](https://github.com/jameshilliard/tekmar-tn4/blob/master/src/tekmar_tn4/protocol/tn4/payloads/__init__.py) recognizes all 62. A registration is evidence
 of a message layout, not evidence that a particular model sends it. The
 bridge captures other IDs and preserves their payloads. This is not a vendor
 specification or an assertion that no other tN4 IDs exist.
@@ -401,7 +401,7 @@ The 483 requests water detection and slab temperature for every application.
 For a controller it also requests operating state and slab target, then
 application-specific outputs: PWM/boiler/mixing use supply temperature
 and system pump; boiler/mixing also use supply target. Electric uses PWM
-output. The [query catalog](https://github.com/jameshilliard/tekmar-tn4/blob/master/src/tekmar_tn4/native_payloads/queries.py) supplies those
+output. The [query catalog](https://github.com/jameshilliard/tekmar-tn4/blob/master/src/tekmar_tn4/protocol/tn4/queries.py) supplies those
 sets. They are useful requests, not a promise that every key is reported.
 The six-bit frame length fits at most 61 request keys or 20 report pairs.
 Multiple reports can contribute; a missing key is unknown, not zero.
@@ -493,7 +493,7 @@ the physical receive port, full header subnet, node, timestamp and any
 trailing bytes. Two sources can report the same word. Silence, address
 reuse and a capture discontinuity are not clear reports.
 
-The [fault decoder](https://github.com/jameshilliard/tekmar-tn4/blob/master/src/tekmar_tn4/native_payloads/faults.py) combines the tHA code
+The [fault decoder](https://github.com/jameshilliard/tekmar-tn4/blob/master/src/tekmar_tn4/protocol/tn4/payloads/faults.py) combines the tHA code
 names with descriptor interpretations from the 483 SW 11
 `network_error_descriptions.yml`. EEPROM, internal, mixing and device
 configuration errors have code-specific descriptor tables. Lost devices,

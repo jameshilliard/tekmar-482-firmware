@@ -9,7 +9,7 @@ nonzero ones, do not establish a reading or a writable setting.
 
 The table covers the 166 IDs in the 483 SW 11 block registry plus block
 `52` from the 485 J1237G indexed registry. The
-[field layouts](https://github.com/jameshilliard/tekmar-tn4/blob/master/src/tekmar_tn4/native_payloads/layouts.py) give names and widths in
+[field layouts](https://github.com/jameshilliard/tekmar-tn4/blob/master/src/tekmar_tn4/protocol/tn4/payloads/layouts.py) give names and widths in
 wire order; words and double words are little-endian. For indexed blocks
 the request argument identifies the selected instance. Its report
 includes the selector in byte 1, except that a schedule ID shares that
@@ -42,7 +42,7 @@ not sent status during a short observation and a snowmelt control.
 Reports may be forwarded onto other physical lines. A receive port is
 not proof of the original wiring or of a unique device.
 
-The [product catalog](https://github.com/jameshilliard/tekmar-tn4/blob/master/src/tekmar_tn4/native_payloads/products.py) uses Tektra and J
+The [product catalog](https://github.com/jameshilliard/tekmar-tn4/blob/master/src/tekmar_tn4/protocol/tn4/payloads/products.py) uses Tektra and J
 numbers from the 483 SW 11 product table, plus the additional models
 in the [published tHA list](https://www.watts.com/our-story/brands/tekmar/tha)
 and 485 J1237G's product table. The latter lists the 554 under product
@@ -293,7 +293,7 @@ supported field bits, send once, then issue a new read. A link ACK does
 not confirm application, nor does a timeout authorize repeating the update.
 No protocol operation locks the block against edits by a second bus writer.
 
-The [field edit catalog](https://github.com/jameshilliard/tekmar-tn4/blob/master/src/tekmar_tn4/native_payloads/writes.py) covers all 54 explicit
+The [field edit catalog](https://github.com/jameshilliard/tekmar-tn4/blob/master/src/tekmar_tn4/protocol/tn4/payloads/writes.py) covers all 54 explicit
 `BlockTypesIn.write` definitions in the 483 SW 11 software. These are
 known update encodings, **not** a promise every model accepts every edit.
 
