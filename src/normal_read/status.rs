@@ -1,4 +1,4 @@
-//! Read-only 483 native status exchanges. A frame is forwarded in full, not rebuilt.
+//! Read-only native status exchanges. A frame is forwarded in full, not rebuilt.
 use super::{TX_NOT_SENT, TX_PIN_UNAVAILABLE, WINDOW_MS, outcome_byte};
 use crate::tn4::{
     self, HEADER_BYTES, NODE_MASK, PAYLOAD_MASK, snowmelt,
@@ -15,6 +15,8 @@ const ACCESS_QUERY: u8 = 1;
 const IO_DISCOVERY_BYTES: usize = 13;
 const IO_VALUE_BYTES: usize = 6;
 const HUMIDITY_PREFIX: usize = tn4::message::payload_bytes::RH_REPORT_PREFIX;
+const RH_QUERY_SINGLE: usize = 1 + size_of::<u32>();
+const RH_QUERY_DUAL: usize = RH_QUERY_SINGLE + size_of::<u32>();
 const FRAME_EVENT: u8 = 0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,9 +58,9 @@ impl Kind {
                             && usize::from(*len) == keys.len()
                             && snowmelt::expected_report_address(*addr, keys).is_some()
                     }
+                    (Humidity, _) => matches!(args.len(), RH_QUERY_SINGLE | RH_QUERY_DUAL),
                     (IoChannel, [_, _, _])
                     | (IoDiscovery, [_, _])
-                    | (Humidity, [_, _, _, _, _])
                     | (Access, [ACCESS_QUERY])
                     | (ZoneSync | Wwsd | Clock | Outdoor | Master, []) => true,
                     _ => false,

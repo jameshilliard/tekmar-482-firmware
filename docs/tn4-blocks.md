@@ -109,7 +109,7 @@ not infer a product from the J number alone.
 | 48, 49 | Per-port link counters. 48: stuffing, CRC, CRC delimiter, ACK, ACK delimiter, EOF and dominant-bit errors. 49: local busy, remote busy, arbitration loss, error/event count. These are the reporting device's counters, not the bridge's UART diagnostics. |
 | 4A..4C | Plant mode, stage 3 fire delay and staging selection; energy-use and savings-time registers (one word each). |
 | 4D..50 | Selected mix pump hours, outdoor low and high (degH), available/enabled mix pump masks. |
-| 52..55, 58 | Minimum heat, maximum heat, minimum cool and maximum cool room targets in setback order; floor cooling enable. |
+| 52..58 | Minimum/maximum room heat (52/53), room cool (54/55), and floor temperature (56/57) tables; floor cooling enable (58). |
 | 5A, 5B, 62 | Selected tank pump hours; available/enabled tank pumps; received-message count (u32). 62 is registered in the declarative catalog, not the indexed 483 reader. |
 | 71..7D, C0..D2 | [Snowmelt configuration, slab targets and diagnostics](tn4-frames.md#addressed-snowmelt-blocks). |
 | 83..8A | Water temperature selection (boiler/mix/tank bits), tN2 link, backup source, heat pump loop mode, cooling tank target, floor dewpoint mode, minimum cooling tank target, second heat pump configuration. |
@@ -158,6 +158,14 @@ indicates wake and sleep; honor the live report mask for all five slots.
 J1237G has a reader but no writer for `52`. It also revises the 557's
 expected `09` ventilation mask; this does not change the layout or
 override a peer's reported mask.
+
+The 486 extended catalog records at `0x00295b50` and `0x00295b64`
+point to the literal names `floor_min` and `floor_max`. Each has five
+one-byte slots: wake, unoccupied, occupied, sleep and away. For nonzero
+bytes its format 9 gives Fahrenheit as `32 + 0.9 * raw`. Preserve a
+supported zero separately from an absent slot. The 486 marks both blocks
+as read candidates on 552, 553, 554 and 557; only the device's report
+establishes which slots are available. No write support is inferred.
 
 ### Thermostat equipment setup
 

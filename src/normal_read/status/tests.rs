@@ -44,6 +44,12 @@ fn ten_read_only_exchanges_have_independent_wire_ids_shapes_and_link_outcomes() 
         (0x327, &[], 0x32f, &[2, 0]),
         (0x3f7, &[], 0x3ff, &[]),
         (0x322, &[7, 0, 1, 0, 0], 0x323, &[2, 0, 0, 0, 0, 1, 66, 77]),
+        (
+            0x322,
+            &[7, 0, 0, 2, 0, 128, 0, 0, 0],
+            0x323,
+            &[0, 0, 45, 0, 0, 40],
+        ),
         (0x1f4, &[3, 9, 5], 0x1f3, &[3, 9, 5, 1, 2, 3]),
         (
             0x1f6,
@@ -93,6 +99,9 @@ fn ten_read_only_exchanges_have_independent_wire_ids_shapes_and_link_outcomes() 
     assert!(StatusRead::parse(&[0, 1, 0, 0xf7, 3], 0).is_none());
     assert!(StatusRead::parse(&[1, 0, 32, 0xf7, 3], 0).is_none());
     assert!(StatusRead::parse(&key(Some([2, 1]), 0x322, &[1, 0, 0, 0, 0]), 0).is_none());
+    for width in [0, 4, 6, 7, 8, 10] {
+        assert!(StatusRead::parse(&key(Some([0, 7]), 0x322, &[0; 10][..width]), 0).is_none());
+    }
 }
 
 #[test]

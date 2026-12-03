@@ -3,9 +3,13 @@
 Rust/Embassy firmware for LPC2146-based tekmar tN4 gateways. The two 482
 targets support tRPC management, passive tN4 capture and single-attempt
 sends over [binary TPCK](docs/tpck-bridge.md). The [485 target](docs/485-uart.md)
-supports UART management and ROM ISP entry, but not tN4 bus traffic yet.
+supports the same bridge on its four field buses and the original 485
+host UART dialect in Normal mode.
 Installing an image replaces the factory firmware; select the target for
 the physical board.
+
+See the [protocol guide](docs/protocol.md) for the relationship between
+device operations, the gateway host interface and field-bus frames.
 
 ## Build and test on Linux
 
@@ -31,9 +35,9 @@ The release profile uses `opt-level = "s"`, full LTO and a single codegen
 unit. Compare **revision-stamped binaries** when tuning:
 `"s"` currently produces a smaller image than `"z"` on the pinned toolchain.
 Debug information stays in the ELF, not in the binary loaded on the device.
-`make image` builds both profiles under `target/images/`: `482-early` and
-`482-late` (ELF, `.bin` and `.hex` each). To build only one, use
-`make image-482-early` or `make image-482-late`. The linker
+`make image` builds `482-early`, `482-late` and `485` under
+`target/images/` (ELF, `.bin` and `.hex` each). To build only one,
+use its Make target, for example `make image-485`. The linker
 limits flash to the first 64 KiB. The build checks the LPC vector checksum,
 ARM entry addresses, code read protection word, size and HEX round trip.
 `make check` exercises the parser and runs each flash image at both 9600

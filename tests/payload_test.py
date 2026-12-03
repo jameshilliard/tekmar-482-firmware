@@ -33,9 +33,9 @@ def decode(mid, hex_bytes):
 class PayloadTests(unittest.TestCase):
     def test_header_names_do_not_invent_payload_layouts(self):
         self.assertEqual(set(MESSAGE_NAMES) - DECODERS.keys(),
-                         {*range(0x174, 0x17e), 0x301, 0x303, 0x305})
+                         {*range(0x174, 0x179), *range(0x17a, 0x17e), 0x301})
         self.assertEqual(details(0x17c, b"\xca\x35"), "SnowSensorReq opaque_hex=ca35")
-        self.assertEqual(details(0x303, b""), "ModeSyncReport opaque_hex=")
+        self.assertEqual(details(0x301, b""), "ModeSyncRequest opaque_hex=")
         self.assertEqual(details(0x123, b"\xca"), "")
 
     def test_stage_selection_is_a_three_byte_one_based_bitmap(self):
@@ -100,7 +100,11 @@ class PayloadTests(unittest.TestCase):
                           flags["actual_enable_status"], flags["reserved"]), (0, 1, 2, 3))
         payload = bytes.fromhex("d7 cb 5800 4800 00c0 6c 35 ca e4")
         fields = decode_payload(0x22f, payload)
-        self.assertEqual(fields["extension_hex"], "e4")
+        self.assertEqual(fields["variable_percent"], 0xe4)
+        self.assertNotIn("extension_hex", fields)
+        self.assertNotIn("variable_percent", decode_payload(0x22f, payload[:11]))
+        self.assertEqual(decode_payload(0x22f, payload[:11] + b"\x00")["variable_percent"], 0)
+        self.assertEqual(decode_payload(0x22f, payload + b"\xaa")["extension_hex"], "aa")
         self.assertFalse(any(name.endswith("_f") for name in fields))
         for n in range(11):
             self.assertIn("truncated", decode_payload(0x22f, payload[:n]))
@@ -309,8 +313,8 @@ class PayloadTests(unittest.TestCase):
     def test_485_read_profiles_and_minimum_room_heat(self):
         thermostat = identify_product(105101, 1240)
         self.assertEqual(thermostat.model, "554")
-        self.assertEqual(len(thermostat.candidate_blocks), 27)
-        self.assertEqual(thermostat.candidate_blocks[-4:], (0x52, 0x53, 0x54, 0x55))
+        self.assertEqual(len(thermostat.candidate_blocks), 29)
+        self.assertEqual(thermostat.candidate_blocks[-6:], tuple(range(0x52, 0x58)))
         snow = identify_product(107002, 1254)
         self.assertEqual(snow, identify_product(108401, 1265))
         self.assertEqual(snow.model, "670")
@@ -336,6 +340,65 @@ class PayloadTests(unittest.TestCase):
                              bytes.fromhex("11 02 19 22"))
             self.assertEqual(decode(0x2e7, f"d000 03 {value:02x} 01")["application_mode_name"], name)
         self.assertNotIn("application_mode_name", decode(0x2e7, "d000 03 07 01"))
+
+    def test_486_catalog_widths_unknown_enums_and_extensions(self):
+        for mid, wire in ((0x179, "0203"), (0x303, "090203"), (0x305, "8104"),
+                          (0x390, "12 00 01 00 80"), (0x393, "07 76 04"), (0x394, "0701")):
+            payload = bytes.fromhex(wire)
+            for n in range(len(payload)):
+                self.assertIn("truncated", decode_payload(mid, payload[:n]))
+            self.assertEqual(decode_payload(mid, payload + b"\xca")["extension_hex"], "ca")
+        self.assertEqual(decode(0x179, "0080"), {"hydronic": 0, "electric": 128})
+        self.assertEqual(decode(0x303, "0004ff"), {"group_id": 0, "previous_mode": 4, "current_mode": 255})
+        self.assertEqual(decode(0x305, "fe07"), {"enabled": 0, "reserved": 127, "group_id": 7})
+        self.assertEqual(decode(0x393, "08 9f fc"), {
+            "subnet": 8, "user_disable": 1, "control_disable": 1, "remote_disable": 1,
+            "override_status": 3, "override_status_name": "purge", "master_state": 0,
+            "reserved": 1, "actuator_delay_raw": 252})
+        self.assertEqual(decode(0x394, "0440"), {"subnet": 4, "state": 64})
+        self.assertEqual(decode(0x1f7, "aa"), {"extension_hex": "aa"})
+
+    def test_486_floor_limit_slots_and_model_candidates(self):
+        for block, name in ((0x56, "minimum_floor"), (0x57, "maximum_floor")):
+            report = decode(0x2e7, f"{block:02x}00 11 00 28")
+            self.assertEqual(report, {"block_id": block, "support_mask": "0x11",
+                                      f"wake_{name}_raw": 0, f"away_{name}_raw": 40, f"away_{name}_f": 68.0})
+            self.assertEqual(decode(0x2df, f"1203{block:02x}00 14283c5064")[
+                f"occupied_{name}_raw"], 60)
+            self.assertEqual(decode(0x2e7, f"{block:02x}00 00"), {"block_id": block, "support_mask": "0x00"})
+            self.assertIn("truncated", decode(0x2e7, f"{block:02x}00 1f 0001"))
+            self.assertNotIn(block, WritableBlock)
+            for product in (105103, 105102, 105101, 104401):
+                self.assertIn(block, identify_product(product).candidate_blocks)
+            self.assertNotIn(block, identify_product(107201).candidate_blocks)
+
+    def test_486_short_requests_do_not_consume_unknown_suffixes(self):
+        for block, name, tail, expected in ((0x43, "boiler_number", "0d00", 13),
+                                            (0x44, "pump_number", "81ab", 129),
+                                            (0x98, "heat_pump_number", "05", 5),
+                                            (0x92, "heat_pump_source_id", "01", 1)):
+            base = f"{block:02x}00 07 00010000"
+            fields = decode(0x2d7, base + tail)
+            self.assertEqual(fields[name], expected)
+            self.assertNotIn("extension_hex", fields)
+            self.assertNotIn(name, decode(0x2d7, base))
+            if len(tail) == 4:
+                self.assertEqual(fields["request_reserved_raw"], int(tail[2:], 16))
+            self.assertEqual(decode(0x2d7, base + "78563412 ca")[name], 0x12345678)
+            self.assertEqual(decode(0x2d7, base + "010203")["extension_hex"], "010203")
+        self.assertEqual(decode(0x2d7, "03000700010000 00")["request_reserved_raw"], 0)
+        self.assertEqual(decode(0x2d7, "03000700010000 7f")["extension_hex"], "7f")
+        dual = NativeStatusQuery.humidity_for_node(7, 3)
+        self.assertEqual(dual.payload.hex(), "070000200008000000")
+        self.assertEqual(decode_payload(0x322, dual.payload + b"\xca"), {
+            "target_subnet": 7, "node_selector": 0x200000, "direct_node_selector": 8, "extension_hex": "ca"})
+        for n in (6, 7, 8):
+            self.assertEqual(decode_payload(0x322, dual.payload[:n])["extension_hex"], dual.payload[5:n].hex())
+            with self.assertRaises(ValueError):
+                NativeStatusQuery(StatusRequest.HUMIDITY, dual.payload[:n])
+        for node in (0, 25, 31):
+            with self.assertRaises(ValueError):
+                NativeStatusQuery.humidity_for_node(7, node)
 
     def test_snowmelt_pairs_retain_order_raw_words_and_faults(self):
         payload = bytes.fromhex("19 05 220006 2200c0 1b1204 9900ca 190400 35")
@@ -1105,7 +1168,7 @@ class PayloadTests(unittest.TestCase):
                        operating_mode=2, stat_priority=3, target_temp_raw=1700,
                        temp1_raw=0, temp2_raw=0x480, aux_relay_status=2, reserved=1,
                        requested_enable_status=3, actual_enable_status=0,
-                       status_excuse1=0x42, status_excuse2=0xde, extension_hex="99")),
+                       status_excuse1=0x42, status_excuse2=0xde, variable_percent=0x99)),
             0x23f: ("a7f93151", dict(setback_state=3, optimum_start=2, priority=2,
                         actuator_status=1, heat_cool_mode=3, operating_mode=7,
                         target_temp_f=76.1, tank_temp_f=104.9)),
@@ -1142,6 +1205,15 @@ class PayloadTests(unittest.TestCase):
             0x3df: ("", {}),
             0x3f7: ("", {}),
         }
+        cases.update({
+            0x179: ("0402", dict(hydronic_name="full", electric_name="cond")),
+            0x1f7: ("", {}),
+            0x303: ("070203", dict(group_id=7, previous_mode_name="cool", current_mode_name="auto")),
+            0x305: ("8104", dict(enabled=1, reserved=64, group_id=4)),
+            0x390: ("1200010080", dict(target_subnet=0x12, selection_raw=0, target_nodes_mask="0x800001")),
+            0x393: ("077604", dict(remote_disable=1, override_status_name="on", master_state_name="active")),
+            0x394: ("0701", dict(subnet=7, state_name="disabled")),
+        })
         for mid in (0x35f, 0x397, 0x39f, 0x3a7, 0x3af, 0x3b7, 0x3bf):
             cases[mid] = ("2181010080", dict(target_subnet=33, output_level=1, stage=1,
                                              target_nodes_mask="0x800001"))
@@ -1177,7 +1249,7 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(decode(0x3df, "01"), {"extension_hex": "01"})
 
     def test_truncation_and_sentinels(self):
-        for mid in DECODERS.keys() - {0x011, 0x307, 0x317, 0x327, 0x3df, 0x3ef, 0x3f7, 0x3ff}:
+        for mid in DECODERS.keys() - {0x011, 0x1f7, 0x307, 0x317, 0x327, 0x3df, 0x3ef, 0x3f7, 0x3ff}:
             with self.subTest(mid=hex(mid)):
                 self.assertIn("truncated", decode(mid, ""))
         for mid, body in [(0x17e, "11022f0000"), (0x32f, "123456"), (0x367, "010280"),

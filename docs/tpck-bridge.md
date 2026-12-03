@@ -329,7 +329,7 @@ Only the following request IDs and argument shapes are admitted (IDs in hex):
 | --- | --- | --- |
 | 011 / 010, 307 / 30F, 317 / 31F, 327 / 32F, 3F7 / 3FF | empty | Zone sync, warm weather shutdown, clock, outdoor, or master report, respectively. A header-only MasterPresent establishes presence but not topology. |
 | 200 / 200 | 01 | Access status with the request bit clear; never echoes or changes access. |
-| 322 / 323 | subnet, u32 RH selector | Exact reporter on the selected subnet; all declared sensor bytes present. |
+| 322 / 323 | subnet, one (483) or two (486) little-endian u32 RH selectors | Exact reporter on the selected subnet; all declared sensor bytes present. |
 | 1F4 / 1F3 | I/O subnet, I/O node, channel | All three payload bytes echoed. |
 | 1F6 / 1F5 | I/O subnet, I/O node | Distinct channel IDs from one source; changing counts do not establish completion. |
 | 17F / 17E | role/number byte, key count, 1..61 ordered keys | Matching role and one-based reporting number; all distinct requested keys, potentially over several reports. |

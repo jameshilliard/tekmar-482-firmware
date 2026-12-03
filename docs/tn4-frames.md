@@ -15,55 +15,9 @@ specification or an assertion that no other tN4 IDs exist.
 
 ## From a bus edge to a frame
 
-At the MCU receive pin, idle is low and dominant is high. A nominal bit is
-2,500 microseconds (400 bit/s). After seven recessive bits, a dominant
-start of frame (SOF) begins a candidate. The receiver samples near the
-center of each bit and re-centers on captured transitions.
-
-```text
-SOF | 32-bit header | 0..63 payload bytes | CRC-15 | delimiter | ACK | delimiter | EOF
- 1        MSB first          MSB first      MSB first      0      0/1       0        7 x 0
-```
-
-Stuffing spans SOF, header, payload and CRC: a complementary bit interrupts
-a run of five equal bits when another bit in the stuffed region follows.
-Delimiter, ACK and EOF are not stuffed. For the CRC, start at zero, feed the
-SOF one, then the **unstuffed** header and payload, MSB first, with polynomial
-`0x4599` (15 bits, no final XOR). Equivalently start at `0x4599` when the
-input starts at header byte 0. Do not include timestamp, port, delimiter or
-ACK. See the [receiver](../src/tn4.rs) and [transmitter](../src/tn4/tx.rs).
-
-Interpret the four header bytes as one **big-endian** integer:
-
-| Bits | Meaning |
-| --- | --- |
-| 31:30 | Priority |
-| 29:20 | Native message ID |
-| 19:12 | Source subnet |
-| 11:6 | Source node |
-| 5:0 | Payload length in bytes; excludes header, CRC and trailer |
-
-The physical bridge port and completion timestamp are captured by the gateway;
-neither is in the header. A destination, when defined, is in the payload.
-The same source and body may appear on two ports; retain both observations.
-A link ACK means a receiver asserted the ACK slot, not that a thermostat
-applied a setting. CRC success and trailer success are separate results.
-Six consecutive dominant bits can also be an **error flag**, not a new
-frame. A Normal-mode receiver or transmitter can signal a fault this way;
-the delimiter ends after eight consecutive recessive bits. Raw mode does
-not add error flags to the bus. See [link recovery](normal-mode.md#bus-compatibility)
-for the fault and arbitration rules.
-
-**Worked example.** A synthetic Rx record has type 01 and payload
-`00 03 19 00 00 00 7d 71 23 42 05 82`: valid frame, port 3, timestamp 25 ms.
-Header `7d712342` yields priority 1, ID `0x3d7`, subnet `0x12`, node 13,
-and payload length 2. Payload `05 82` means error 5, instance 2, priority
-2. The CRC over SOF and `7d7123420582` is `5f14`. That CRC is checked on the bus, not appended to the Rx payload.
-The timestamp is gateway uptime, not wall-clock time.
-
-For the commands the 483 application actually originates, including group
-selection, clock daylight handling and their limits, see
-[gateway-originated traffic](gateway-traffic.md).
+For timing, stuffing, header fields, arbitration, CRC, ACK and a worked
+capture, see [field-bus framing](tn4-link.md). For the distinction between
+the host and field links, start with the [protocol layers](protocol.md).
 
 ## Payload notation
 
@@ -95,10 +49,10 @@ Lengths describe known fields, not a reason to discard extensions.
 | --- | --- | --- |
 | `0x17e` | SnowmeltZoneStatus | Byte 0: source type [2:0], source ID [7:3]. Byte 1: count N. Then N ordered triples: key, low byte, high byte. Repeated keys are not collapsed. See key table below. |
 | `0x1f2` | IOChangeReport | Subnet, node, channel, type (one byte each), then value u16. Channel type determines interpretation. |
-| `0x22f` | SetpointStatus | Byte 0: enabled [0], setback [3:1], optimum start [5:4], priority [7:6]. Byte 1: actuator [1:0], demand [2], heat/cool [3], operating mode [5:4], thermostat priority [7:6]. Offsets 2/4/6: little-endian target, temp1 and temp2 words. No units or application selector in the frame. Byte 8: auxiliary relay [1:0], requested enable [3:2], actual enable [5:4], reserved [7:6]. Bytes 9/10: status excuse codes. Preserve extensions. |
+| `0x22f` | SetpointStatus | Byte 0: enabled [0], setback [3:1], optimum start [5:4], priority [7:6]. Byte 1: actuator [1:0], demand [2], heat/cool [3], operating mode [5:4], thermostat priority [7:6]. Offsets 2/4/6: little-endian target, temp1 and temp2 words. No units or application selector in the frame. Byte 8: auxiliary relay [1:0], requested enable [3:2], actual enable [5:4], reserved [7:6]. Bytes 9/10: status excuse codes. Optional byte 11 is the 486 catalog's `var_pcnt` (variable percent); retain its u8 value without clamping. Further bytes are extensions. |
 | `0x23f` | DHWStatus | Byte 0 as in SetpointStatus. Byte 1: actuator [1:0], demand [2], heat/cool [4:3], operating mode [7:5]. Bytes 2/3: target and tank (E). |
 | `0x24f` | PlantOutputStatus | Byte 0: device count [3:0], device ID [7:4]. Byte 1: subtype. Remaining bytes use the subtype layouts below. |
-| `0x2d7` | BlockRequest | Block ID u16, destination subnet, target nodes u32 bitmap. The 483 layout optionally appends arguments u32. An empty bitmap selects no node. |
+| `0x2d7` | BlockRequest | Block ID u16, destination subnet, target nodes u32 bitmap. The 483 optionally appends a u32 argument. The 486 poller can instead append one selector byte for blocks 8B..92 and 98, or one selector plus a reserved byte for 43/44. Its unindexed polls can append a single zero. Do not zero-extend unidentified short tails into a u32. An empty bitmap selects no node. |
 | `0x2df` | BlockUpdate | Destination subnet, node byte (node [4:0], flags [7:5]), block ID u16, then block data. Blocks 5 (heat) and 6 (cool) carry all five E values in order: Wake, Unoccupied, Occupied, Sleep, Away. No support mask here. |
 | `0x2e7` | BlockReport | Block ID u16, support mask u8, then block data. Bit 0 means logical byte 1. See the alignment rules below; do not treat every body as compact. |
 | `0x31f` | RealTimeClockReport | Minute; weekday [2:0] and hour [7:3]; zero-based month [3:0] and DST [4]; zero-based day; year since 2000. Optional sixth byte: DST mode. Date byte ff means date unsupported. This is the sender's clock. |
@@ -674,7 +628,7 @@ supports them. Fields are listed in transmitted order.
 | `0x307` | WWSDRequest | No payload defined. |
 | `0x30f` | WWSDStatus | Warm-weather shutdown flags [0..4]: Wake, Unoccupied, Occupied, Sleep, Away. |
 | `0x317` | RealTimeClockRequest | No payload defined. |
-| `0x322` | RHQuery | Subnet and four-byte node selector. |
+| `0x322` | RHQuery | Subnet and one little-endian u32 selector (483), or two (486). For thermostat node n=1..24, the 486 sends bit (24-n) in the first word and bit n in the second. These are different numberings of the same destination, not a 64-bit mask. |
 | `0x323` | RHReport | Control RH, degH dew point, raw sensors and optional current targets; see the payload offsets above. J1196J caches byte 2 as relative humidity. |
 | `0x327` | OutdoorTemperatureRequest | No payload defined. [Normal mode](normal-mode.md) answers with the selected outdoor word in a 32F broadcast on all five lines. |
 | `0x347` | MixingModulePresent | Actuator type [3:0], adjustable speed [6], controllable system pump [7]; motor speed byte. |
@@ -708,6 +662,8 @@ even to members on other ports. The bridge associates that code with the
 reporting master: a replacement, move or role change retires its old gate.
 Neither a former master nor an unrelated group can clear its successor's gate.
 
+## 486 catalog additions
+
 The 486 runtime's header-name lookup (`tn4_header_type_name_table` at
 `0x0029c8cc` in the inspected image) reads bits 20..29 of the big-endian
 header and searches 70 type/name pairs followed by a zero sentinel.
@@ -724,7 +680,33 @@ payload fields, units, destinations or whether a write is supported.
 | 179 | SnowSeqType | 305 | ModeSyncEnable |
 | 17A | SnowPriority | | |
 
-IDs above are hexadecimal. Trace tools preserve the entire payload as opaque.
+IDs above are hexadecimal. Ten are still name-only: 174..178, 17A..17D,
+and 301. The 486's **separate receive catalog** at `0x0029bb2c` provides
+wire offsets and pointers to literal field and enum strings for three:
+
+| ID | Payload in wire order |
+| --- | --- |
+| 179 | Hydronic sequence byte: 1 None, 2 Slab, 3 Supply, 4 Full. Electric sequence byte: 1 None, 2 Cond, 3 Full. `Cond` is the actual string; zero and other unlisted values are not None. |
+| 303 | Group, previous mode, current mode (one byte each). This enum is 0 Off, 1 Heat, 2 Cool, 3 Auto, **not** the thermostat setup enum. |
+| 305 | Byte 0 bit 0: enable; other bits retained. Byte 1: group. |
+
+Four other IDs are absent from the 486 header-name table and from the
+inspected 483 SW 07/SW 11 and 485 host message registries:
+
+| ID | Evidence and interpretation |
+| --- | --- |
+| 390 | The 486 builders at `0x0024d1bc` and `0x0024cf92` request the `fc_mbr` group. Targeted form: subnet, zero, then a little-endian 24-node bitmap (bit 0 = node 1). Broadcast form: `00 ff ff ff ff`. The standalone meaning of byte 1 is unknown. |
+| 393 | Catalog string `fc_mbr`: subnet; flags (bits 0/1/2: user/control/remote disable, bits 3..4: override None/Off/On/Purge, bits 5..6: master state, bit 7 reserved); actuator delay byte. |
+| 394 | Catalog string `fc_mstr`: subnet, state. Both FC reports use 1 Disabled, 2 Idle, 3 Active. |
+| 1F7 | At `0x0021ebbc` the 486 constructs an empty frame of this type and sends it on each port during factory self-test. No general-purpose operation or official name is established. |
+
+The decoder labels these FCMemberRequest, FCMemberStatus, FCMasterStatus,
+and FactorySelfTestProbe descriptively. The image contains the strings
+`fc_mbr` and `fc_mstr`, not an expansion of FC. The adjacent 483/485
+purge, network-test and I/O-discovery IDs are distinct. Unknown enum
+values, reserved fields and payload extensions remain visible.
+
+## Reference differences and interpretation
 
 **Indexed reference differences.** The SW 11 indexed `PlantLoopStatus`
 reader accidentally includes the mode bits in its target and always reads
@@ -810,6 +792,7 @@ application depends on its sender (setpoint control or reset control).
 TankStatus (`0173`) uses separate raw temperature bytes; keep each tank
 ID and do not borrow the DHWStatus scale.
 
+For unresolved fields and conflicting references see [known protocol unknowns](protocol-unknowns.md).
 For regression vectors use [tests/payload_test.py](../tests/payload_test.py).
 For electrical activity, CRC failures, trailer faults and dropped UART
 records, see [receiver diagnostics](interfaces.md#receiver-diagnostics).

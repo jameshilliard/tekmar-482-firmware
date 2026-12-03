@@ -1,0 +1,65 @@
+# Known protocol unknowns
+
+This is the index of open questions in the [protocol reference](protocol.md).
+IDs below are hexadecimal; a native message ID, a block ID and a fault code
+are separate namespaces. A name in a registry is evidence for the name, not
+for a payload layout. A decompiler symbol by itself establishes neither.
+
+## Native messages without a layout
+
+The 486 header-name table names these messages. No verified payload decoder
+has been identified in the compared references. Preserve the entire payload,
+including zero-length bodies; do not assume a matching request or reply.
+
+| Native IDs | Header names in ID order |
+| --- | --- |
+| `174..178` | SnowRelayStatus, SnowMasterStatus, SnowHeatDemand, SnowCycleStart, SnowMasterPres |
+| `17A..17D` | SnowPriority, SnowSensorStatus, SnowSensorReq, SnowZoneLog |
+| `301` | ModeSyncRequest |
+
+A sender or receiver using specific offsets, ideally corroborated by frames
+from an identified model and firmware revision, would establish a layout.
+The [message catalog](tn4-frames.md) distinguishes these from partially decoded messages.
+
+## Fields and operations
+
+| Message or block | Established | Still open |
+| --- | --- | --- |
+| FC messages `390/393/394` | The 486 builds targeted and broadcast requests and contains the literals `fc_mbr` and `fc_mstr`. | Expansion of FC, standalone meaning of request byte 1, actuator delay units, equipment implementing each role. The checked 483/485 registries do not supply names. |
+| `1F7` | The 486 emits an empty frame during factory self-test. | Official name, receiver behavior or use outside self-test. An adjacent ID is not evidence. |
+| `179/303/305` | Sequence and mode-sync layouts and named enum values are known. | No expansion for the literal electric sequence `Cond`; unlisted values and enable bits other than bit 0 have no assigned meaning. A sync report is not a thermostat setup readback. |
+| SetpointStatus `22F` | Two temperature words, two status bytes and an optional byte labelled `var_pcnt` are distinguishable. | Application meaning of the second temperature, model-specific interpretation of status bytes, and when the percentage is supplied or unavailable. |
+| RHQuery / RHReport `322/323` | Both 5- and 9-byte queries exist. Report sensor-count, control RH, dew point and target offsets are known. | Which receivers require both selectors; individual report flag bits; sensor status/sentinel meanings and later extension bytes. A zero sensor byte alone does not establish absence. |
+| PlantOutput `24F` | Subtype determines the layout. | 483 masks vs 486 counts for staged boilers/chillers (4/5); direct counts vs bit counts for heat pumps (10/11); packed vs indexed temperature offsets (14/15); body of modulating chiller (7). Preserve the raw stage octets and ambiguous tails. |
+| Snow status `17E/17F` | A scan returns multiple reports keyed by zone/sensor and key ID. | No end marker or advertised key total; unlisted keys, model-specific capabilities and write support for combined applications 5/6. For the system pump older code treats zero as off; the 486 distinguishes zero/unavailable, `FFFF`/off and one/on. A labeled model/revision observation would resolve applicability. |
+| NetworkError `3D7` | Code, descriptor and source are separate. | Sources reverse cooling-device inlet/outlet labels for fault codes `89/8A`; not every priority, descriptor or fault-specific flag is defined. Confirm with a labeled device diagnostic before assigning a channel. |
+| Native I/O `1F2..1F6` | Discovery and reports distinguish channel type, direction and raw value. | Engineering scales for voltage/current channels and model-specific channel use. A payload endpoint is not necessarily the header source. |
+| `010/287/33F/357/387/38F` | Field widths are known. | Zone-sync cycle-selector polarity differs between older models; commanded calibration modes, cycle length units and responding roles, mixing motor-speed tail predicate, and network-test time/menu interpretations are not established by the layouts. |
+| Stage demand/purge/override | Destination bitmap, stage bit and seven-bit level are known. | Which receivers act on each operation and how they scale the level. It is not necessarily percent. |
+
+## Addressed configuration and identity
+
+| Area | Open question / consequence |
+| --- | --- |
+| BlockRequest `2D7` | Compact selectors are confirmed for specific blocks only; reserved selector bytes do not establish a new index. Do not generalize them to every indexed block. |
+| BlockReport `2E7` | Sparse masks can yield indistinguishable positional and compact encodings at intermediate lengths. Keep the ambiguous bytes rather than synthesizing settings or enabling edits. Missing responses do not prove a block is unsupported. |
+| Product-dependent blocks | Catalog membership does not prove a device supports every field, sensor, floor-limit slot or write. Some sensor assignments change with software revision. Block `84` (tN2 link) has no verified bit-by-bit interpretation; older W2 vs newer W1 labels for block `AC` need model-specific evidence. |
+| Plant topology | BusLoopSetup heat-source type 2 is unassigned in the known map. Partial subnet/ID pairs cannot identify a loop. TankStatus raw temperatures and plant subtype sensor fields do not acquire units from similarly named reports. |
+| Identity across ports | A receive path, a tHA address and a snow zone/sensor number identify different things. Repeated product and software IDs are not unique device IDs. Copies heard on multiple ports do not alone prove a second controller or establish which physical path forwarded them. |
+
+See [addressed block layouts](tn4-blocks.md) and [gateway-originated operations](gateway-traffic.md)
+for the supported forms and the read/write evidence.
+
+## Link and host observation limits
+
+- An absent UART report does not tell the host whether a device was silent,
+  a gateway filtered the message, or capture had a gap. A synchronized bus
+  and host trace is needed to attribute delay to either link. See
+  [field-bus framing](tn4-link.md) and [Normal reporting](normal-mode.md).
+- A link ACK is **known not to be** application confirmation. A device's
+  own status/readback is the evidence for a changed setting. Neither a
+  queue acceptance nor a 485 host-side copy establishes the outcome.
+- Preserve unassigned values and trailing bytes. Close an entry when the
+  evidence establishes the meaning for a named model/revision; update the
+  relevant layer reference, decoder and an independent regression vector
+  together. A more descriptive analyst-assigned name is not a resolution.
