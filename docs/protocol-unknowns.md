@@ -7,7 +7,7 @@ for a payload layout. A decompiler symbol by itself establishes neither.
 
 ## Native messages without a layout
 
-The 486 header-name table names these messages. No verified payload decoder
+Names are known for these messages. No verified payload layout
 has been identified in the compared references. Preserve the entire payload,
 including zero-length bodies; do not assume a matching request or reply.
 
@@ -25,13 +25,13 @@ The [message catalog](tn4-frames.md) distinguishes these from partially decoded 
 
 | Message or block | Established | Still open |
 | --- | --- | --- |
-| FC messages `390/393/394` | The 486 builds targeted and broadcast requests and contains the literals `fc_mbr` and `fc_mstr`. | Expansion of FC, standalone meaning of request byte 1, actuator delay units, equipment implementing each role. The checked 483/485 registries do not supply names. |
+| Member/master messages `390/393/394` | A targeted or broadcast request appears to select members. One report includes disable, override and delay fields; another reports the master's state. | Equipment using these roles, meaning of request byte 1 and units of the delay. |
 | `1F7` | The 486 emits an empty frame during factory self-test. | Official name, receiver behavior or use outside self-test. An adjacent ID is not evidence. |
 | `179/303/305` | Sequence and mode-sync layouts and named enum values are known. | No expansion for the literal electric sequence `Cond`; unlisted values and enable bits other than bit 0 have no assigned meaning. A sync report is not a thermostat setup readback. |
-| SetpointStatus `22F` | Two temperature words, two status bytes and an optional byte labelled `var_pcnt` are distinguishable. | Application meaning of the second temperature, model-specific interpretation of status bytes, and when the percentage is supplied or unavailable. |
+| SetpointStatus `22F` | Two measured temperature words, two status bytes and an optional variable-percentage byte are distinguishable. | Application meaning of the second temperature, model-specific interpretation of status bytes, and when the percentage is supplied or unavailable. |
 | RHQuery / RHReport `322/323` | Both 5- and 9-byte queries exist. Report sensor-count, control RH, dew point and target offsets are known. | Which receivers require both selectors; individual report flag bits; sensor status/sentinel meanings and later extension bytes. A zero sensor byte alone does not establish absence. |
 | PlantOutput `24F` | Subtype determines the layout. | 483 masks vs 486 counts for staged boilers/chillers (4/5); direct counts vs bit counts for heat pumps (10/11); packed vs indexed temperature offsets (14/15); body of modulating chiller (7). Preserve the raw stage octets and ambiguous tails. |
-| Snow status `17E/17F` | A scan returns multiple reports keyed by zone/sensor and key ID. | No end marker or advertised key total; unlisted keys, model-specific capabilities and write support for combined applications 5/6. For the system pump older code treats zero as off; the 486 distinguishes zero/unavailable, `FFFF`/off and one/on. A labeled model/revision observation would resolve applicability. |
+| Snow status `17E/17F` | A scan returns multiple reports keyed by zone/sensor and key ID. | No end marker or advertised key total; unlisted keys, model-specific capabilities and write support for combined applications 5/6. The reported system-pump value zero may mean off or unavailable; another convention uses `FFFF` for off and one for on. A labeled model/revision observation would resolve applicability. |
 | NetworkError `3D7` | Code, descriptor and source are separate. | Sources reverse cooling-device inlet/outlet labels for fault codes `89/8A`; not every priority, descriptor or fault-specific flag is defined. Confirm with a labeled device diagnostic before assigning a channel. |
 | Native I/O `1F2..1F6` | Discovery and reports distinguish channel type, direction and raw value. | Engineering scales for voltage/current channels and model-specific channel use. A payload endpoint is not necessarily the header source. |
 | `010/287/33F/357/387/38F` | Field widths are known. | Zone-sync cycle-selector polarity differs between older models; commanded calibration modes, cycle length units and responding roles, mixing motor-speed tail predicate, and network-test time/menu interpretations are not established by the layouts. |

@@ -49,10 +49,10 @@ Lengths describe known fields, not a reason to discard extensions.
 | --- | --- | --- |
 | `0x17e` | SnowmeltZoneStatus | Byte 0: source type [2:0], source ID [7:3]. Byte 1: count N. Then N ordered triples: key, low byte, high byte. Repeated keys are not collapsed. See key table below. |
 | `0x1f2` | IOChangeReport | Subnet, node, channel, type (one byte each), then value u16. Channel type determines interpretation. |
-| `0x22f` | SetpointStatus | Byte 0: enabled [0], setback [3:1], optimum start [5:4], priority [7:6]. Byte 1: actuator [1:0], demand [2], heat/cool [3], operating mode [5:4], thermostat priority [7:6]. Offsets 2/4/6: little-endian target, temp1 and temp2 words. No units or application selector in the frame. Byte 8: auxiliary relay [1:0], requested enable [3:2], actual enable [5:4], reserved [7:6]. Bytes 9/10: status excuse codes. Optional byte 11 is the 486 catalog's `var_pcnt` (variable percent); retain its u8 value without clamping. Further bytes are extensions. |
+| `0x22f` | SetpointStatus | Byte 0: enabled [0], setback [3:1], optimum start [5:4], priority [7:6]. Byte 1: actuator [1:0], demand [2], heat/cool [3], operating mode [5:4], thermostat priority [7:6]. Offsets 2/4/6: little-endian target, temp1 and temp2 words. No units or application selector in the frame. Byte 8: auxiliary relay [1:0], requested enable [3:2], actual enable [5:4], reserved [7:6]. Bytes 9/10: status excuse codes. Optional byte 11 carries a variable output percentage; retain the raw value when it is outside the usual percentage range. Further bytes are extensions. |
 | `0x23f` | DHWStatus | Byte 0 as in SetpointStatus. Byte 1: actuator [1:0], demand [2], heat/cool [4:3], operating mode [7:5]. Bytes 2/3: target and tank (E). |
 | `0x24f` | PlantOutputStatus | Byte 0: device count [3:0], device ID [7:4]. Byte 1: subtype. Remaining bytes use the subtype layouts below. |
-| `0x2d7` | BlockRequest | Block ID u16, destination subnet, target nodes u32 bitmap. The 483 optionally appends a u32 argument. The 486 poller can instead append one selector byte for blocks 8B..92 and 98, or one selector plus a reserved byte for 43/44. Its unindexed polls can append a single zero. Do not zero-extend unidentified short tails into a u32. An empty bitmap selects no node. |
+| `0x2d7` | BlockRequest | Block ID u16, destination subnet, target nodes u32 bitmap. The 483 optionally appends a u32 argument. An alternate request form appends one selector byte for blocks 8B..92 and 98, or one selector plus a reserved byte for 43/44. Unindexed requests may append a single zero. Do not zero-extend unidentified short tails into a u32. An empty bitmap selects no node. |
 | `0x2df` | BlockUpdate | Destination subnet, node byte (node [4:0], flags [7:5]), block ID u16, then block data. Blocks 5 (heat) and 6 (cool) carry all five E values in order: Wake, Unoccupied, Occupied, Sleep, Away. No support mask here. |
 | `0x2e7` | BlockReport | Block ID u16, support mask u8, then block data. Bit 0 means logical byte 1. See the alignment rules below; do not treat every body as compact. |
 | `0x31f` | RealTimeClockReport | Minute; weekday [2:0] and hour [7:3]; zero-based month [3:0] and DST [4]; zero-based day; year since 2000. Optional sixth byte: DST mode. Date byte ff means date unsupported. This is the sender's clock. |
@@ -103,9 +103,8 @@ In `26F`, J1196J at `0x6214` uses the full status octet: only 0 and 1
 carry a primary floor target. Other values are alternate targets. The
 measured floor word is independent. In `323`, the control RH, optional
 current humidify/dehumidify targets and raw sensor bytes are distinct.
-The 486 catalog decoder at `0x0024bf28` confirms the control, dew point
-and count-relative target offsets. The 485 host names the sensor fields and graphs
-dew point in degH: Fahrenheit is `(raw - 850) / 10`.
+The sensor count determines the target offsets. Dew point is in degH:
+Fahrenheit is `(raw - 850) / 10`.
 
 | Payload offset | Field |
 | --- | --- |
@@ -662,12 +661,9 @@ even to members on other ports. The bridge associates that code with the
 reporting master: a replacement, move or role change retires its old gate.
 Neither a former master nor an unrelated group can clear its successor's gate.
 
-## 486 catalog additions
+## Snow sequence, mode synchronization and related messages
 
-The 486 runtime's header-name lookup (`tn4_header_type_name_table` at
-`0x0029c8cc` in the inspected image) reads bits 20..29 of the big-endian
-header and searches 70 type/name pairs followed by a zero sentinel.
-The following names are confirmed by that table; it does not establish
+These native header names are known. The name alone does not establish
 payload fields, units, destinations or whether a write is supported.
 
 | ID | Header name | ID | Header name |
@@ -681,8 +677,7 @@ payload fields, units, destinations or whether a write is supported.
 | 17A | SnowPriority | | |
 
 IDs above are hexadecimal. Ten are still name-only: 174..178, 17A..17D,
-and 301. The 486's **separate receive catalog** at `0x0029bb2c` provides
-wire offsets and pointers to literal field and enum strings for three:
+and 301. Three others have the following known payloads:
 
 | ID | Payload in wire order |
 | --- | --- |
@@ -690,21 +685,18 @@ wire offsets and pointers to literal field and enum strings for three:
 | 303 | Group, previous mode, current mode (one byte each). This enum is 0 Off, 1 Heat, 2 Cool, 3 Auto, **not** the thermostat setup enum. |
 | 305 | Byte 0 bit 0: enable; other bits retained. Byte 1: group. |
 
-Four other IDs are absent from the 486 header-name table and from the
-inspected 483 SW 07/SW 11 and 485 host message registries:
+The following messages have no confirmed public names. The descriptions
+reflect their apparent roles, not a particular equipment type:
 
 | ID | Evidence and interpretation |
 | --- | --- |
-| 390 | The 486 builders at `0x0024d1bc` and `0x0024cf92` request the `fc_mbr` group. Targeted form: subnet, zero, then a little-endian 24-node bitmap (bit 0 = node 1). Broadcast form: `00 ff ff ff ff`. The standalone meaning of byte 1 is unknown. |
-| 393 | Catalog string `fc_mbr`: subnet; flags (bits 0/1/2: user/control/remote disable, bits 3..4: override None/Off/On/Purge, bits 5..6: master state, bit 7 reserved); actuator delay byte. |
-| 394 | Catalog string `fc_mstr`: subnet, state. Both FC reports use 1 Disabled, 2 Idle, 3 Active. |
-| 1F7 | At `0x0021ebbc` the 486 constructs an empty frame of this type and sends it on each port during factory self-test. No general-purpose operation or official name is established. |
+| 390 | Appears to request member status. Targeted form: subnet, zero, then a little-endian 24-node bitmap (bit 0 = node 1). Broadcast form: `00 ff ff ff ff`. The standalone meaning of byte 1 is unknown. |
+| 393 | Appears to report a member's state: subnet; flags (bits 0/1/2: user/control/remote disable, bits 3..4: override None/Off/On/Purge, bits 5..6: master state, bit 7 reserved); actuator delay byte. |
+| 394 | Appears to report the master's state: subnet, state. Both reports use 1 Disabled, 2 Idle, 3 Active. |
+| 1F7 | Empty frame associated with factory self-test. No receiver action or general-purpose use is established. |
 
-The decoder labels these FCMemberRequest, FCMemberStatus, FCMasterStatus,
-and FactorySelfTestProbe descriptively. The image contains the strings
-`fc_mbr` and `fc_mstr`, not an expansion of FC. The adjacent 483/485
-purge, network-test and I/O-discovery IDs are distinct. Unknown enum
-values, reserved fields and payload extensions remain visible.
+It is not known which equipment uses the member/master reports or what
+units the delay byte represents. Preserve unknown values and extensions.
 
 ## Reference differences and interpretation
 

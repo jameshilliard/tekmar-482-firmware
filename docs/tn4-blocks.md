@@ -55,17 +55,14 @@ remain unidentified. For identified models, the 40 SW 11 read tables and
 the two additional J1237G tables (554 and 670) suggest blocks to try.
 The masks in actual reports establish available data, not these lists.
 
-The 486's extended catalog additionally identifies product 117801 as
+Product 117801 identifies
 the Smart Heat Pump Control 291 and 115001 as the Smart Boiler Control
-294, and product 108402 as snowmelt control 671. Their candidate block
-lists come from its 38-product support table;
-they do not establish live support or writable fields. Its poller tries
-selectors 0..15 for blocks 43 and 98 and 0, 1 and 81 for block 44.
+294, and product 108402 as snowmelt control 671. A product's candidate blocks do not establish live support or writable fields.
+Known read selectors include 0..15 for blocks 43 and 98 and 0, 1 and 81 for block 44.
 The client uses those wider candidates for the 291 and 294 where their
 profiles include the block. On a physical 402, block 44 selector 1 did
-not answer, so the 486's broad probe set is not a per-model guarantee.
-The 486 also suggests blocks 8B..92 and 98 for the 406. Its poller tries
-selectors 0 and 1 for 8B..92 and 0..15 for 98; these remain read hints,
+not answer, so the full selector range is not a per-model guarantee.
+On a 406, candidate reads include blocks 8B..92 and 98 with selectors 0 and 1 for 8B..92 and 0..15 for 98; these remain read hints,
 not a claim that every 406 revision reports all of them.
 
 SW 11's `Block.fixup_device_identification` corrects four early devices
@@ -80,7 +77,7 @@ Raw capture and the decoded `product_number` and `j_number` retain the
 reported values. The decoder adds a `corrected_product_number` or
 `corrected_j_number` only where the corresponding quirk applies.
 
-The 486 also normalizes seven explicitly matched reported products:
+Seven reported product numbers have known aliases:
 900001 to 99301 (541), 9101101 to 101101 (161), 9101102 to 101102
 (162), 103302 to 104101 (400), 103501 to 104102 (401), 103301 to
 104103 (402), and 107002 to 108401 (670). The decoder retains the
@@ -119,8 +116,7 @@ not infer a product from the J number alone.
 | A3..A8 | Humidification/dehumidification setup, their setback targets, heat pump cycles, cooling purge minutes, onboard humidity sensor enable. |
 | A9..B0 | Five balance-point targets, balance-point schedule ID, W1 shutdown, W2 lockout, Y during W2, baseload mode, unoccupied humidity enable and humidity differential. |
 
-The 486 catalogs block `00`'s J number and revision byte as device
-identity fields. When both are present, the software label is `J` + the
+Block `00` carries the J number and revision byte. When both are present, the software label is `J` + the
 decimal J number + the revision letter (`0` = `A`, `1` = `B`, etc.);
 this is separate from the maximum tN4 protocol version. A partial block
 must not be presented as a complete software version.
@@ -159,12 +155,11 @@ J1237G has a reader but no writer for `52`. It also revises the 557's
 expected `09` ventilation mask; this does not change the layout or
 override a peer's reported mask.
 
-The 486 extended catalog records at `0x00295b50` and `0x00295b64`
-point to the literal names `floor_min` and `floor_max`. Each has five
-one-byte slots: wake, unoccupied, occupied, sleep and away. For nonzero
-bytes its format 9 gives Fahrenheit as `32 + 0.9 * raw`. Preserve a
-supported zero separately from an absent slot. The 486 marks both blocks
-as read candidates on 552, 553, 554 and 557; only the device's report
+Blocks `56` and `57` report minimum and maximum floor temperatures. Each
+has five one-byte slots: wake, unoccupied, occupied, sleep and away. For
+nonzero bytes Fahrenheit is `32 + 0.9 * raw`. Preserve a supported zero
+separately from an absent slot. Both blocks are candidates on the 552,
+553, 554 and 557; only the device's report
 establishes which slots are available. No write support is inferred.
 
 ### Thermostat equipment setup
