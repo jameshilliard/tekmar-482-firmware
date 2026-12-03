@@ -359,9 +359,11 @@ modulating boiler can report ID zero and total zero. Keep the report; do not
 infer that a zero or reduced total removes other equipment. An observed
 output list is not a confirmed inventory.
 
-For a staged boiler or chiller the two masks are independent and stage 1 is
-bit zero. A heat pump or staged electric output reports **counts**, not
-numbered stages. A ratio of stages on can only be derived when the available
+In the mask interpretation for staged boilers and chillers, stage 1 is
+bit zero in each nibble. Other references treat these fields as counts.
+The staged heat-pump fields also differ between interpretations for types
+10/11. Without model-specific evidence, do not infer which numbered stages
+are running. For a count-based report, a ratio can only be derived when the available
 count is nonzero and the on count does not exceed it. It is not a modulation
 percentage. Neither a pump's two-bit status nor a six-bit mixing actuator
 field is a measured boiler firing percentage.
