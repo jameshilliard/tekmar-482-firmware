@@ -149,7 +149,22 @@ In `26F`, J1196J at `0x6214` uses the full status octet: only 0 and 1
 carry a primary floor target. Other values are alternate targets. The
 measured floor word is independent. In `323`, the control RH, optional
 current humidify/dehumidify targets and raw sensor bytes are distinct.
-Keep the dewpoint word raw unless its unit is independently established.
+The 486 catalog decoder at `0x0024bf28` confirms the control, dew point
+and count-relative target offsets. The 485 host names the sensor fields and graphs
+dew point in degH: Fahrenheit is `(raw - 850) / 10`.
+
+| Payload offset | Field |
+| --- | --- |
+| 0 | Number of external-sensor bytes, N (not the number of targets). |
+| 1 | Flags. Individual bit meanings are unresolved. |
+| 2 | Control relative humidity. Values 0..100 are percent RH. |
+| 3..4 | Dew point, little-endian degH. Preserve the raw word when no temperature is available. |
+| 5 | Internal humidity sensor, raw byte; distinct from the control value. |
+| `[6, 6+N)` | External-sensor bytes. Preserve their order. The older indexed reader overlaps the final sensor with the first target; zero alone does not establish an absent sensor. |
+| 6+N, 7+N | Current humidify and dehumidify targets, respectively, if present; 0..100 are percentages. |
+
+An incomplete prefix or declared sensor region is truncated. Missing targets
+are not zero targets; any bytes following both targets are an unknown extension.
 `A3` enables each actuator separately; `A4/A5` are its **stored**
 setback tables. Neither a humidity measurement nor the current targets
 establish that an actuator is configured or that a stored slot changed.
@@ -660,7 +675,7 @@ supports them. Fields are listed in transmitted order.
 | `0x30f` | WWSDStatus | Warm-weather shutdown flags [0..4]: Wake, Unoccupied, Occupied, Sleep, Away. |
 | `0x317` | RealTimeClockRequest | No payload defined. |
 | `0x322` | RHQuery | Subnet and four-byte node selector. |
-| `0x323` | RHReport | Count N, flags, control value (J1196J caches byte 2 as relative humidity), dewpoint u16, internal sensor u8. Preserve the next N bytes as a group: the 483 indexed reader overlaps its final sensor and first target. Both 483 layouts place optional humidity/dehumidity targets at offsets 6+N and 7+N. An incomplete declared sensor region is truncated, not zero-filled. |
+| `0x323` | RHReport | Control RH, degH dew point, raw sensors and optional current targets; see the payload offsets above. J1196J caches byte 2 as relative humidity. |
 | `0x327` | OutdoorTemperatureRequest | No payload defined. [Normal mode](normal-mode.md) answers with the selected outdoor word in a 32F broadcast on all five lines. |
 | `0x347` | MixingModulePresent | Actuator type [3:0], adjustable speed [6], controllable system pump [7]; motor speed byte. |
 | `0x34f` | MixingModuleReport | Mode/logic/demand/latch/limit/fault flags; pump output; actuator percentage and direction flags. Byte 3 packs the high two bits of target, supply and return in [1:0], [3:2], [5:4] plus return/supply sensor fault bits. Bytes 4..6 carry the respective low bytes. |

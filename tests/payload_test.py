@@ -1201,6 +1201,20 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(decode(0x3ce, "0000000000000000003412")["extension_hex"], "3412")
         self.assertEqual(decode(0x3ff, "000102030405060708")["extension_hex"], "08")
 
+    def test_rh_observations_keep_raw_values_and_only_convert_measurements(self):
+        rh = HumidityStatus.read(Reader(bytes.fromhex("02 a5 00 4605 31 1040 64 ff")))
+        values = rh.fields()
+        self.assertEqual((rh.dewpoint_f, values["dewpoint_f"], values["dewpoint_raw"]), (50, 50, 1350))
+        self.assertEqual((values["control_percent"], values["humidity_current_target_percent"]), (0, 100))
+        self.assertEqual((values["sensor_bytes_hex"], values["dehumidity_current_target"]), ("1040", 255))
+        self.assertNotIn("dehumidity_current_target_percent", values)
+        for word in ("0000", "0040", "0080", "00c0", "ffff"):
+            with self.subTest(word=word):
+                missing = decode(0x323, f"00 00 ff {word} 00")
+                self.assertNotIn("dewpoint_f", missing)
+                self.assertNotIn("control_percent", missing)
+                self.assertNotIn("humidity_current_target_percent", missing)
+
     def test_plant_subtype_layouts(self):
         cases = [
             ("01", {"heat_enabled": 1}), ("02", {"cool_enabled": 2}),
