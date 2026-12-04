@@ -688,6 +688,7 @@ fn contested_setting_reads_again_and_ambiguous_delivery_only_verifies() {
         expect_block_read(&mut inv, 3);
         observe(&mut inv, 0, 0, 1, 0x2e7, &[3, 0, 7, 1, 3, 9], 1);
         assert!(inv.command_frame(0).is_some());
+        inv.command_started(0);
         inv.command_sent(0, Outcome::ArbitrationLost);
         expect_block_read(&mut inv, 3);
         observe(&mut inv, 0, 0, 1, 0x2e7, &[3, 0, 7, 1, 4, 10], 2);
@@ -695,6 +696,7 @@ fn contested_setting_reads_again_and_ambiguous_delivery_only_verifies() {
             inv.command_frame(0),
             Request::new(0, &[0x6d, 0xf0, 0, 7, 0, 1, 3, 0, 2, 4, 10])
         );
+        inv.command_started(0);
         inv.command_sent(0, outcome);
         expect_block_read(&mut inv, 3);
         observe(&mut inv, 0, 0, 1, 0x2e7, &[3, 0, 7, 1, 4, 10], 3);
@@ -721,6 +723,7 @@ fn contention_cannot_extend_a_command_or_retarget_a_different_application() {
         1,
     );
     assert!(inv.command_frame(0).is_some());
+    inv.command_started(0);
     inv.command_sent(0, Outcome::ArbitrationLost);
     expect_block_read(&mut inv, 0x26);
     observe(&mut inv, 0, 0, 1, 0x2e7, &[0x26, 0, 1, 2], 2);
@@ -792,6 +795,7 @@ fn slab_requires_enabled_floor_sensor_and_preserves_maximum_in_all_slot_updates(
             inv.command_frame(0),
             Request::new(0, &[0x6d, 0xf0, 0, 10, 0, 1, 7, 0, 42, 42, 42, 42, 42, 70])
         );
+        inv.command_started(0);
         inv.command_sent(0, Outcome::Ack);
         expect_block_read(&mut inv, 7);
         observe(
@@ -837,6 +841,7 @@ fn fan_uses_ventilation_block_not_duct_status_or_an_unoccupied_away_alias() {
         inv.command_frame(0),
         Request::new(0, &[0x6d, 0xf0, 0, 9, 0, 1, 9, 0, 10, 20, 30, 40, 60])
     );
+    inv.command_started(0);
     inv.command_sent(0, Outcome::Ack);
     expect_block_read(&mut inv, 9);
     observe(&mut inv, 0, 0, 1, 0x2e7, &[9, 0, 31, 10, 20, 30, 40, 55], 1);
@@ -931,6 +936,7 @@ fn device_targets_follow_application_and_setback_not_heat_setpoint_slots() {
         frame[8..8 + width].copy_from_slice(&data[3..]);
         frame[8 + index..10 + index].copy_from_slice(&[255, 0]);
         assert_eq!(inv.command_frame(0), Request::new(0, &frame[..8 + width]));
+        inv.command_started(0);
         inv.command_sent(0, Outcome::Ack);
         expect_block_read(&mut inv, block);
         sample(&mut inv, data);
@@ -1172,6 +1178,7 @@ fn humidity_limits_require_rh_report_and_the_corresponding_setup_flag() {
             inv.command_frame(0),
             Request::new(0, &[0x6d, 0xf0, 0, 9, 0, 1, block, 0, 40, 33, 34, 35, 36])
         );
+        inv.command_started(0);
         inv.command_sent(0, Outcome::Ack);
         expect_block_read(&mut inv, block);
         observe(&mut inv, 0, 0, 1, 0x2e7, &[block, 0, 1, 38], 1);
@@ -1201,6 +1208,7 @@ fn mode_write_preserves_siblings_and_confirms_only_from_postwrite_read() {
         inv.command_frame(0),
         Request::new(0, &[0x6d, 0xf0, 0, 7, 8, 24, 3, 0, 2, 3, 9])
     );
+    inv.command_started(0);
     sample(&mut inv, 2);
     inv.command_sent(0, Outcome::Ack);
     assert_eq!(inv.command_frame(0), read);
@@ -1213,6 +1221,41 @@ fn mode_write_preserves_siblings_and_confirms_only_from_postwrite_read() {
         &[3, 0x27, 1, 0, 0, 1, 0, 1]
     );
     assert!(!inv.has_command(0));
+}
+
+#[test]
+fn queued_setting_tracks_the_peer_until_the_first_bit() {
+    for last in [1, 2] {
+        let mut inv = Inventory::new();
+        observe(&mut inv, 0, 0, 1, 0x36f, &[0; 8], 0);
+        assert!(call(&mut inv, 0x127, 0, &[24, 0, 2], 0).is_none());
+        expect_block_read(&mut inv, 3);
+        let sample = |inv: &mut Inventory, mode, group| {
+            observe(inv, 0, 0, 1, 0x2e7, &[3, 0, 7, mode, 3, group], 1);
+        };
+        sample(&mut inv, 1, 9);
+        assert!(inv.command_frame(0).is_some());
+        sample(&mut inv, 1, 9);
+        assert!(inv.command_frame_current(0));
+        sample(&mut inv, last, 11);
+        assert!(!inv.command_frame_current(0));
+        if last == 2 {
+            assert!(inv.command_frame(0).is_none());
+            assert_eq!(inv.command_reply(0).unwrap().payload()[7], 2);
+        } else {
+            assert_eq!(
+                inv.command_frame(0),
+                Request::new(0, &[0x6d, 0xf0, 0, 7, 0, 1, 3, 0, 2, 3, 11])
+            );
+            inv.command_started(0);
+            sample(&mut inv, 1, 12);
+            assert!(inv.command_frame_current(0));
+            inv.command_sent(0, Outcome::NoAck);
+            expect_block_read(&mut inv, 3);
+            sample(&mut inv, 1, 12);
+            assert_eq!(inv.command_reply(0).unwrap().payload()[7], 1);
+        }
+    }
 }
 
 #[test]
@@ -1233,6 +1276,7 @@ fn setpoints_resolve_current_preserve_slots_and_report_observed_values() {
         let mut bytes = [0x6d, 0xf0, 0, 9, 0, 1, 5, 0, 0, 0, 0, 0, 0];
         bytes[8..].copy_from_slice(&want);
         assert_eq!(inv.command_frame(0), Request::new(0, &bytes));
+        inv.command_started(0);
         inv.command_sent(0, Outcome::Ack);
         assert!(inv.command_frame(0).is_some());
         inv.command_sent(0, Outcome::Ack);

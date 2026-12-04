@@ -30,6 +30,7 @@ fn water_cycle_does_not_hold_other_ports_or_host_transactions() {
         inv.command_frame(0),
         Request::new(0, &[0x6d, 0xf0, 0, 7, 0, 1, 3, 0, 2, 4, 10])
     );
+    inv.command_started(0);
     inv.command_sent(0, Outcome::Ack);
     expect_block_read(&mut inv, 3);
     observe(&mut inv, 0, 0, 1, 0x2e7, &[3, 0, 7, 2, 4, 10], 0);

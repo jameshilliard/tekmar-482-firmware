@@ -428,7 +428,7 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             }
             let counter = INPUTS[p].timer.base() + TC;
             let t = read(counter);
-            let may_start =
+            let mut may_start =
                 raw || inventory.line(p).may_start(t, bus.rx[p].idle()) && !bus.rx[p].recovering();
             if !raw && !reboot {
                 let foreground = inventory.has_command(p) || inventory.has_broadcast(p);
@@ -454,18 +454,20 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                         foreground || read_active || stock_pending || discovery != Some(probe)
                     }
                     NormalTx::HostOperation => foreground || !host_read,
-                    NormalTx::Setting => inventory.command_finished(p),
+                    NormalTx::Setting => !inventory.command_frame_current(p),
                     NormalTx::Broadcast(tx) => inventory.stale_broadcast(p, tx, seconds),
                 };
-                if cancel
-                    && !response[p].busy()
-                    && sending[p].as_ref().is_some_and(|a| !a.started())
-                {
-                    sending[p] = None;
-                    if let NormalTx::Probe(probe) = owner[p] {
-                        inventory.defer_probe(probe, seconds);
+                if cancel && sending[p].as_ref().is_some_and(|a| !a.started()) {
+                    if response[p].busy() {
+                        // The queued sender still owns the response pin; never start its stale frame.
+                        may_start = false;
+                    } else {
+                        sending[p] = None;
+                        if let NormalTx::Probe(probe) = owner[p] {
+                            inventory.defer_probe(probe, seconds);
+                        }
+                        owner[p] = NormalTx::Idle;
                     }
-                    owner[p] = NormalTx::Idle;
                 }
                 if read_active
                     && !matches!(owner[p], NormalTx::HostOperation)
@@ -586,7 +588,12 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             }
             if let Some(attempt) = sending[p].as_mut() {
                 if !response[p].busy() && attempt.completion().is_none() {
+                    let queued_setting =
+                        matches!(owner[p], NormalTx::Setting) && !attempt.started();
                     poll_attempt(attempt, p, may_start, time.millis, &mut timing);
+                    if queued_setting && attempt.started() {
+                        inventory.command_started(p);
+                    }
                 }
                 let Some(completion) = attempt.completion() else {
                     continue;

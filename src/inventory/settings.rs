@@ -107,6 +107,7 @@ enum Step {
     Reading,
     Sample,
     Write,
+    QueuedWrite,
     Writing,
     Verify,
     Verifying,
@@ -154,6 +155,17 @@ impl Operation {
     }
     pub(super) fn frame_waiting(&self) -> bool {
         matches!(self.step, Step::Read | Step::Write | Step::Verify)
+    }
+    pub(super) fn frame_current(&self) -> bool {
+        matches!(
+            self.step,
+            Step::Reading | Step::QueuedWrite | Step::Writing | Step::Verifying
+        )
+    }
+    pub(super) fn started(&mut self) {
+        if self.step == Step::QueuedWrite {
+            self.step = Step::Writing;
+        }
     }
     pub(super) fn begin(
         call: &Call<'_>,
@@ -285,7 +297,7 @@ impl Operation {
                 )
             }
             Step::Write => {
-                self.step = Step::Writing;
+                self.step = Step::QueuedWrite;
                 let n = self.update_width();
                 const UPDATE_PREFIX: usize = 2 + size_of::<u16>(); // destination and block ID
                 let mut payload = [0; UPDATE_PREFIX + 8];
@@ -354,7 +366,11 @@ impl Operation {
             }
             return;
         }
-        if *block != self.block || !matches!(self.step, Step::Sample | Step::Readback | Step::Write)
+        if *block != self.block
+            || !matches!(
+                self.step,
+                Step::Sample | Step::Readback | Step::Write | Step::QueuedWrite
+            )
         {
             return;
         }
@@ -379,6 +395,7 @@ impl Operation {
             return;
         }
         // The 483 layout allows floor controllers to omit the maximum word.
+        let previous_width = self.update_width();
         self.short_floor_block = self.block == block::FLOOR_TARGETS
             && values.len() == SHORT_FLOOR_BYTES
             && support & OPTIONAL_MAX_WORD_BYTES == 0;
@@ -392,7 +409,8 @@ impl Operation {
             self.fail();
             return;
         }
-        self.bytes[..width].copy_from_slice(values);
+        let mut proposed = [0; 8];
+        proposed[..width].copy_from_slice(values);
         let bytes = write.to_le_bytes();
         let mask = self.mask & support;
         if word && (mask ^ (mask >> 1)) & TARGET_WORD_LO_BYTES != 0 {
@@ -400,17 +418,24 @@ impl Operation {
             return;
         }
         let mut needs_write = false;
-        for (i, v) in self.bytes[..width].iter_mut().enumerate() {
+        for (i, v) in proposed[..width].iter_mut().enumerate() {
             if mask & (1 << i) != 0 {
                 let new = bytes[if word { i % 2 } else { 0 }];
                 needs_write |= *v != new;
                 *v = new;
             }
         }
-        self.step = if needs_write {
-            Step::Write
-        } else {
+        self.step = if !needs_write {
             Step::Done(actual)
+        } else if self.step == Step::QueuedWrite
+            && previous_width == width
+            && self.bytes == proposed
+        {
+            // An identical frame can keep its place in arbitration.
+            Step::QueuedWrite
+        } else {
+            self.bytes = proposed;
+            Step::Write
         };
     }
     pub(super) fn reply(&self) -> Option<Reply> {

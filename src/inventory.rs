@@ -700,8 +700,11 @@ impl Inventory {
     pub fn stale_broadcast(&self, p: usize, tx: Broadcast, now: u32) -> bool {
         self.broadcasts.stale(p, tx, now) || broadcast::Broadcasts::stale_outdoor(tx, &self.outdoor)
     }
-    pub fn command_finished(&self, p: usize) -> bool {
-        self.ports[p].job.terminal()
+    pub fn command_frame_current(&self, p: usize) -> bool {
+        self.ports[p].job.frame_current()
+    }
+    pub fn command_started(&mut self, p: usize) {
+        self.ports[p].job.started();
     }
     pub fn command_expire(&mut self, p: usize, now: u32) {
         self.ports[p].job.expire(now);

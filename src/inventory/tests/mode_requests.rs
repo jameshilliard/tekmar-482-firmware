@@ -65,6 +65,7 @@ fn a_mode_write_baseline_and_link_ack_cannot_resolve_later_reads() {
         inv.command_frame(0),
         Request::new(0, &[0x6d, 0xf0, 0, 7, 0, 1, 3, 0, 2, 4, 1])
     );
+    inv.command_started(0);
     inv.command_sent(0, Outcome::Ack);
     mode(&mut inv, 0, 1, 2, 2); // No verification request has gone out.
     assert!(inv.next_mode_reply().is_none());

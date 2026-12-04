@@ -469,6 +469,10 @@ An Update needs a complete fixed-width block: the gateway will not invent
 missing siblings or discard an extension. It preserves unsupported bytes.
 If the selected bytes already match, it replies from that fresh read.
 Otherwise it sends a native 2DF Update, then requests the block again.
+Until the first bit is transmitted, a new matching block report replaces
+the queued bytes if needed. If the new report already satisfies the update,
+the gateway replies without writing. An identical report does not reset
+the sender's wait for the line.
 Response:Update contains the value actually read back, including when the
 device kept the old value. A link ACK is not application confirmation.
 If the update loses arbitration it has not been delivered: reread the
