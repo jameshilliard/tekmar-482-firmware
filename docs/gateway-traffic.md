@@ -41,9 +41,11 @@ send to a different group when the setting is absent, or imply that other
 members of the same group are unaffected.
 
 `20F` reports group ID and flags: bit 0 requested and bit 4 actual. Both
-belong to the reporter on that physical line. They can disagree. Retain
-the reporting source and any other flag bits. Neither receipt of one's own
-`21F` nor a link ACK confirms a change; silence is not an off report.
+belong to the reporter on that physical line. They can disagree. Bits 1..3
+and 5..7 are padding and may be nonzero. Retain them in a trace but ignore
+them when interpreting the group; no preceding frame is needed. Neither
+receipt of one's own `21F` nor a link ACK confirms a change; silence is not
+an off report.
 
 ## Clock representation
 
@@ -57,7 +59,9 @@ second adjustment; retain its value and any future extension bytes.
 
 When the entire month/flags byte is `FF`, the sender does not provide a
 calendar date or a meaningful DST flag. Preserve hour/minute and weekday;
-do not fill in today's date. Preserve invalid fields or a contradictory
-weekday for diagnosis without publishing a civil timestamp. Stock 482
-tHA DateTime, which does not carry a DST flag, remains a separate
-[Normal-mode update](normal-mode.md#clock-updates).
+do not fill in today's date. Otherwise, bits 7..5 are padding, not extra
+month or year bits. Retain their raw value. A weekday that disagrees with
+the reported date is a calendar warning, not an unmapped field or a link
+error. Preserve inconsistent or invalid fields without publishing a civil
+timestamp. Stock 482 tHA DateTime, which does not carry a DST flag, remains
+a separate [Normal-mode update](normal-mode.md#clock-updates).

@@ -55,7 +55,7 @@ Lengths describe known fields, not a reason to discard extensions.
 | `0x2d7` | BlockRequest | Block ID u16, destination subnet, target nodes u32 bitmap. The 483 optionally appends a u32 argument. An alternate request form appends one selector byte for blocks 8B..92 and 98, or one selector plus a reserved byte for 43/44. Unindexed requests may append a single zero. Do not zero-extend unidentified short tails into a u32. An empty bitmap selects no node. |
 | `0x2df` | BlockUpdate | Destination subnet, node byte (node [4:0], flags [7:5]), block ID u16, then block data. Blocks 5 (heat) and 6 (cool) carry all five E values in order: Wake, Unoccupied, Occupied, Sleep, Away. No support mask here. |
 | `0x2e7` | BlockReport | Block ID u16, support mask u8, then block data. Bit 0 means logical byte 1. See the alignment rules below; do not treat every body as compact. |
-| `0x31f` | RealTimeClockReport | Minute; weekday [2:0] and hour [7:3]; zero-based month [3:0] and DST [4]; zero-based day; year since 2000. Optional sixth byte: DST mode. Date byte ff means date unsupported. This is the sender's clock. |
+| `0x31f` | RealTimeClockReport | Minute; weekday [2:0] and hour [7:3]; zero-based month [3:0], DST [4], padding [7:5]; zero-based day; year since 2000. Optional sixth byte: DST mode. Full date byte FF means date unsupported. See [clock interpretation](gateway-traffic.md#clock-representation). |
 | `0x32f` | OutdoorTemperatureReport | Outdoor H at offset 0. J1196J sends two copies (0x3dd8) and consumes the first (0x3e38). The host keeps the optional second word and reports whether they match. |
 | `0x337` | MaximumBoilerPercent | One maximum-value byte. |
 | `0x33f` | CycleLengthRequest | Air group ID, requested cycle length. |
@@ -618,7 +618,7 @@ supports them. Fields are listed in transmitted order.
 | `0x1f5` | IODiscoverReport | Subnet, node, channel, channel count, six label bytes, type, u16 value. |
 | `0x1f6` | IODiscoverRequest | Subnet, node. |
 | `0x200` | SecureGatewayAccess | Access-status/control message, not thermostat telemetry. |
-| `0x20f` | SetpointEnableReport | Group ID, status byte: requested [0], actual [4]. Neither establishes slab temperature. |
+| `0x20f` | SetpointEnableReport | Group ID, status byte: requested [0], actual [4], padding [3:1] and [7:5]. See [setpoint groups](gateway-traffic.md#setpoint-groups). Neither enable bit establishes slab temperature. |
 | `0x21f` | SetpointRemoteEnable | Group ID and enable byte. |
 | `0x25f` | FanDuctStatus | Fan 1 [1:0], fan 2 [3:2], optimum start [5:4], freeze protect [6]; duct and coil u16 readings. |
 | `0x26f` | SlabStatus | Slab status [2:0], target byte, current u16. |
