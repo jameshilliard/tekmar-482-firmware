@@ -116,6 +116,8 @@ fn mode_hint_bypasses_cache_age_but_temperature_alone_does_not_query_mode() {
     observe(&mut inv, 0, 0, 1, 0x36f, &[0, 1, 65, 0x20, 6, 0, 0, 0], 0);
     assert_eq!(take(&mut inv, 0, 1).unwrap()[4], 3);
     observe(&mut inv, 0, 0, 1, 0x2e7, &[3, 0, 1, 1], 0);
+    assert_eq!(take(&mut inv, 0, 2).unwrap()[4], 0x14);
+    observe(&mut inv, 0, 0, 1, 0x2e7, &[0x14, 0, 2, 1], 0);
     observe(&mut inv, 0, 0, 1, 0x36f, &[0, 1, 65, 0x21, 6, 0, 0, 0], 0);
     assert!(take(&mut inv, 0, 2).is_none());
     observe(&mut inv, 0, 0, 1, 0x36f, &[0, 3, 65, 0x21, 6, 0, 0, 0], 0);
@@ -168,6 +170,7 @@ fn air_group_configuration_refreshes_only_the_exact_known_peer() {
 #[test]
 fn idle_enable_transitions_refresh_the_confirmed_mode_not_just_demand() {
     let mut inv = Inventory::new();
+    observe(&mut inv, 0, 0, 1, 0x2e7, &[0x14, 0, 2, 0], 0);
     observe(&mut inv, 0, 0, 1, 0x2e7, &[0, 0, 63, 1, 2, 3, 4, 5, 6], 0);
     observe(&mut inv, 0, 0, 1, 0x36f, &[0, 1, 65, 0x20, 6, 0, 0, 0], 0);
     observe(&mut inv, 0, 0, 1, 0x2e7, &[3, 0, 1, 1], 0);
@@ -213,6 +216,7 @@ fn changed_mode_overtakes_a_background_backlog_but_cannot_starve_it() {
 #[test]
 fn alternating_member_channels_only_read_setup_when_that_channel_changes() {
     let mut inv = Inventory::new();
+    observe(&mut inv, 0, 0, 1, 0x2e7, &[0x14, 0, 2, 0], 0);
     observe(&mut inv, 0, 0, 1, 0x2e7, &[0, 0, 63, 1, 2, 3, 4, 5, 6], 0);
     let setup = [3, 0, 7, 2, 4, 1];
     let query = [0x6d, 0x70, 0, 7, 3, 0, 0, 1, 0, 0, 0];

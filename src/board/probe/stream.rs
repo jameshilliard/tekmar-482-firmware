@@ -5,6 +5,7 @@ use super::super::panel::Panel;
 use super::super::transmit::{Attempt, LineDriver};
 use super::{CCR, Capture, CaptureInput, INPUTS, IR, TC, TIMERS, next_edge_flags, read, write};
 use core::mem::MaybeUninit;
+use tekmar_tn4_firmware::block_cache::{Cache, INLINE, SLOTS, Slot, State};
 use tekmar_tn4_firmware::diagnostics::errors::{ALL_SOURCES, ErrorBook, HostError, LineError};
 use tekmar_tn4_firmware::diagnostics::timing::LinkTiming;
 use tekmar_tn4_firmware::tn4::{ALL_PORTS_MASK, LAST_PORT, MAX_BYTES, PORT_COUNT};
@@ -192,6 +193,7 @@ fn raw_attempt(
 }
 
 pub(crate) struct BootResources {
+    cache: Cache<'static>,
     inventory: &'static mut Inventory,
     moves: &'static mut heapless::Deque<AddressMove, MOVE_QUEUE_CAPACITY>,
     errors: &'static mut ErrorBook,
@@ -207,9 +209,13 @@ impl BootResources {
     /// Only the reset entry may call this, once, after initializing all RAM banks.
     pub(crate) unsafe fn from_reset() -> Self {
         use crate::reset_resource;
+        #[unsafe(link_section = ".low_bss")]
+        static mut BLOCKS: [Slot; SLOTS] = [Slot::EMPTY; SLOTS];
+        static mut SHORT: [[u8; INLINE]; SLOTS] = [[0; INLINE]; SLOTS];
+        #[unsafe(link_section = ".bss.cache_state")]
+        static mut CACHE_STATE: State = State::EMPTY;
         #[cfg_attr(not(feature = "ram-trial"), unsafe(link_section = ".bss.inventory"))]
         static mut INVENTORY: Inventory = Inventory::new();
-        #[unsafe(link_section = ".bss.address_moves")]
         static mut MOVES: heapless::Deque<AddressMove, MOVE_QUEUE_CAPACITY> =
             heapless::Deque::new();
         #[cfg_attr(not(feature = "ram-trial"), unsafe(link_section = ".bss.error_book"))]
@@ -219,6 +225,7 @@ impl BootResources {
         #[unsafe(link_section = ".bss.normal_reads")]
         static mut READS: [NormalOperation; PORT_COUNT] =
             [const { NormalOperation::EMPTY }; PORT_COUNT];
+        #[unsafe(link_section = ".low_bss")]
         static mut RECEIVED: [CapturedFrame; PORT_COUNT] =
             [const { CapturedFrame::EMPTY }; PORT_COUNT];
         #[unsafe(link_section = ".bss.uart_output")]
@@ -229,6 +236,11 @@ impl BootResources {
         // These statics have no other access path. Do not assume None is all-zero.
         unsafe {
             Self {
+                cache: Cache {
+                    slots: reset_resource(&raw mut BLOCKS),
+                    short: reset_resource(&raw mut SHORT),
+                    state: reset_resource(&raw mut CACHE_STATE),
+                },
                 inventory: reset_resource(&raw mut INVENTORY),
                 moves: reset_resource(&raw mut MOVES),
                 errors: reset_resource(&raw mut ERRORS),
@@ -244,6 +256,7 @@ impl BootResources {
 
 pub(crate) async fn run(resources: BootResources) -> ! {
     let BootResources {
+        mut cache,
         inventory,
         moves,
         errors,
@@ -291,6 +304,7 @@ pub(crate) async fn run(resources: BootResources) -> ! {
         poll_started(sending, &response, time.millis, &mut timing);
         if !raw && !reboot && last_service != Some(seconds) {
             last_service = Some(seconds);
+            cache.expire(time.millis);
             inventory.tick(seconds);
         }
         if read_mask != 0 {
@@ -314,6 +328,7 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             }
             let Some(body) = frame.bytes.get(..len) else {
                 traffic.invalid(p);
+                cache.gap(p);
                 errors.line(p, LineError::BadEnd, time.millis);
                 continue;
             };
@@ -348,6 +363,14 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                     );
                 }
                 if frame.flags & capture::EARLY_START == 0 {
+                    if let Some(i) = cache.observe(p, body, time.millis, false)
+                        && cache.state.subscribed
+                        && !cache.state.reset_notice
+                        && (!out.can_report()
+                            || !out.enqueue(Kind::Control, tpck::TRPC, cache.notify(i).payload()))
+                    {
+                        cache.state.reset_notice = true;
+                    }
                     if read_mask & (1 << p) != 0
                         && !reads[p].observe(p as u8, body, time.millis, |part| {
                             if !out.can_receive() {
@@ -365,6 +388,8 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                         }
                         let _ = moves.push_back(moved);
                     }
+                } else {
+                    cache.gap(p);
                 }
             }
             // Dispatch can queue a full reply or update many devices. Do not
@@ -376,10 +401,12 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             let listening = !reboot && !sending[p].as_ref().is_some_and(Attempt::started);
             let mut fault_at = bus.rx[p].take_drive_fault();
             if fault_at.is_some() {
+                cache.gap(p);
                 errors.line(p, LineError::ResponseDrive, time.millis);
                 inventory.line(p).sent(Outcome::EchoMismatch);
             }
             if let Some(at) = bus.rx[p].take_gap_fault() {
+                cache.gap(p);
                 errors.line(p, LineError::EarlyStart, time.millis);
                 if !raw && listening {
                     inventory.line(p).start_backoff();
@@ -389,6 +416,7 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             if let Some(fault) = bus.rx[p].take_failure() {
                 if !sending[p].as_ref().is_some_and(Attempt::started) {
                     traffic.invalid(p);
+                    cache.gap(p);
                 }
                 let code = match fault.reason {
                     capture::invalid::STUFFING => LineError::Stuffing,
@@ -417,6 +445,7 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             }
             if bus.rx[p].stuck_dominant() {
                 if !stuck[p] {
+                    cache.gap(p);
                     errors.line(p, LineError::StuckDominant, time.millis);
                 }
                 stuck[p] = true;
@@ -614,6 +643,9 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                     continue;
                 };
                 let result = completion.outcome;
+                if !raw && matches!(result, Outcome::Ack | Outcome::NoAck) {
+                    cache.observe(p, attempt.body(), time.millis, true);
+                }
                 #[cfg(feature = "485")]
                 if !raw
                     && matches!(owner[p], NormalTx::StockHost)
@@ -877,6 +909,7 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                                         Err(error) => call.error(error),
                                         Ok(reset) => {
                                             if reset {
+                                                cache.reset();
                                                 trace_mask = 0;
                                                 inventory.reset();
                                                 last_service = None;
@@ -898,10 +931,12 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                                     | method::NORMAL_STAGE_COMMAND
                                     | method::NORMAL_SERVICE_FRAME
                                     | method::NORMAL_DISCOVER
-                                    | method::NORMAL_STATUS_READ,
+                                    | method::NORMAL_STATUS_READ
+                                    | method::NORMAL_BLOCK_CACHE,
                                     _,
                                     _,
                                 ) if raw => call.error(BridgeError::WrongMode),
+                                (method::NORMAL_BLOCK_CACHE, _, _) => cache.handle(&call),
                                 (
                                     method::NORMAL_BLOCK_READ
                                     | method::NORMAL_STATUS_READ
@@ -1077,6 +1112,11 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             }
         }
         let raw = mode.raw();
+        if !raw && !reboot && cache.state.subscribed && cache.state.reset_notice && out.can_report()
+        {
+            cache.state.reset_notice =
+                !out.enqueue(Kind::Control, tpck::TRPC, cache.reset_report().payload());
+        }
         #[cfg(feature = "485")]
         if !raw
             && !reboot

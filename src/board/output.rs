@@ -237,6 +237,7 @@ impl Output {
     ) -> bool {
         self.enqueue_parts(kind, ty, &[&prefix, first, second])
     }
+    #[inline(never)]
     pub(super) fn enqueue(&mut self, kind: Kind, ty: u8, data: &[u8]) -> bool {
         self.enqueue_parts(kind, ty, &[data])
     }

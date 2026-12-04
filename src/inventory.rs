@@ -57,6 +57,7 @@ struct Device {
     sensor_delay: u16,
     setpoint_setup_delay: u16,
     fan_delay: u8,
+    preferences_seeded: bool,
     rh_delay: u8,
     live: Telemetry,
 }
@@ -74,6 +75,7 @@ impl Device {
         sensor_delay: 0,
         setpoint_setup_delay: 0,
         fan_delay: 0,
+        preferences_seeded: false,
         rh_delay: 0,
         live: Telemetry::EMPTY,
     };
@@ -459,6 +461,10 @@ impl Inventory {
             && let [id, 0, _, ..] = data
         {
             bus.reads.reported(node, *id);
+            if *id == block::DEVICE_PREFERENCES {
+                row.preferences_seeded = true;
+                bus.reads.discard(node, *id);
+            }
         }
         let setpoint_running = message == message::SETPOINT_STATUS
             && data.get(1).is_some_and(|mode| {
@@ -558,6 +564,10 @@ impl Inventory {
             row.identity_delay = PROBE_RETRY_SECONDS;
         }
         if let Some(hint_changed) = air_hint_changed {
+            if !row.preferences_seeded {
+                bus.reads.queue(node, block::DEVICE_PREFERENCES);
+                row.preferences_seeded = true;
+            }
             for id in [block::HEAT_SETPOINTS, block::COOL_SETPOINTS] {
                 if row.live.missing_target(id) {
                     bus.reads.queue(node, id);

@@ -113,6 +113,7 @@ impl Attempt {
         }
     }
 
+    #[inline(never)]
     pub(super) fn new(
         request: &Request,
         rx_pin: u32,

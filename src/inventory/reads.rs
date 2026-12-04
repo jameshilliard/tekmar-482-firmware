@@ -19,6 +19,7 @@ const READS: &[u8] = &[
     block::HUMIDITY_SETUP,
     block::HUMIDIFY_TARGETS,
     block::DEHUMIDIFY_TARGETS,
+    block::DEVICE_PREFERENCES,
 ];
 const _: () = assert!(READS.len() <= u16::BITS as usize && NODES <= u32::BITS as usize);
 
@@ -255,6 +256,7 @@ impl Device {
             block::DEVICE_INFO => !self.identity.complete(),
             block::SETPOINT_SETUP => self.live.is_setpoint_device(),
             block::SENSOR_SETUP => true,
+            block::DEVICE_PREFERENCES => self.live.configured(super::Setting::Mode),
             block::HEATING_SETUP => self.live.configured(super::Setting::Mode),
             block::HUMIDITY_SETUP => self.live.has_rh(),
             _ => self.live.missing_target(id),

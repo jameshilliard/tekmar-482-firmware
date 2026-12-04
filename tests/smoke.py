@@ -756,6 +756,33 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
                     extension(12)
                     extension(12, bytes.fromhex("0584"))
                     extension(12, b"\x24", True)  # port 2 and gateway
+            elif method == 0x544bf017:
+                body = data[5:]
+                if phase == "cache-subscribe":
+                    assert data[0] == 3 and body == b"\1"
+                    phase = "cache-delta"
+                    inject(bytes.fromhex("6e700044 14000201"), 3)
+                elif phase == "cache-delta":
+                    assert data[0] == 2 and body[0] == 1
+                    assert body[11:] == bytes.fromhex("030001 14000201")
+                    phase = "cache-snapshot"
+                    extension(0x17, body[:3])
+                elif phase == "cache-snapshot":
+                    assert data[0] == 4 and body == actual[-2][1][5:]
+                    phase = "cache-stats"
+                    extension(0x17)
+                elif phase == "cache-stats":
+                    tag, capacity, used, generation, _, finds, history, on = struct.unpack("<BHH3QBB", body)
+                    assert tag == 0 and 0 < used <= capacity and generation and history and on == 1 and not finds
+                    phase = "cache-unsubscribe"
+                    extension(0x17, b"\0", True)
+                else:
+                    assert phase == "cache-unsubscribe" and data[0] == 3 and body == b"\0"
+                    phase = "normal-block"
+                    peers.update((3,4))
+                    extension(11, b"\x08", True)
+                    exchanges[3].append((GROUP_READ, None))
+                    extension(15, GROUP_KEY)
             elif method == 0x544bf00f:
                 if phase == "timing-miss":
                     if data[0] == 4:
@@ -917,11 +944,8 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
                         if len(boot_paths) == 2:
                             # The CRC failure belongs to the port, never to a guessed peer.
                             assert boot_paths == {3: (1, 1, 0, 0, 0), 4: (0, 0, 0, 0, 0)}
-                            phase = "normal-block"
-                            peers.update((3,4))
-                            extension(11, b"\x08", True)
-                            exchanges[3].append((GROUP_READ, None))
-                            extension(15, GROUP_KEY)
+                            phase = "cache-subscribe"
+                            extension(0x17, b"\1", True)
                 elif len(body)==4:
                     capacity,used=struct.unpack("<HH",body)
                     assert 0<used<=capacity
@@ -1558,7 +1582,7 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
                         if packet == (6, bytes.fromhex("0302f04b540101")):
                             raw_mode = decoder.literal_header = True
                     elif confirming_boot:
-                        assert packet == (6, bytes.fromhex("0401f04b54070005bffe01"))
+                        assert packet == (6, bytes.fromhex("0401f04b54070005bffe03"))
                         confirming_boot = False
                         incoming.extend(queued)
                     else:
@@ -1587,14 +1611,14 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
     assert free >= 256, free
     if baud_trial:
         version = bytes.fromhex("048f0100000300")
-        caps = bytes.fromhex("0401f04b54070005bffe01")
+        caps = bytes.fromhex("0401f04b54070005bffe03")
         mask = bytes.fromhex("040bf04b5401") + bytes(40)
         responses = [(rate, data) for rate, kind, data in baud_packets if kind == 6 and data[0] != 2]
         trace_set = bytes.fromhex("030bf04b5401")
         assert responses == [(313, version), (313, version), (313, trace_set), (16, version),
                              (16, caps), (312, trace_set), (312, mask),
                              (312, bytes.fromhex("0302f04b540101")),
-                             (16, bytes.fromhex("0401f04b54070105bffe01"))], responses
+                             (16, bytes.fromhex("0401f04b54070105bffe03"))], responses
         assert (16, 1, bytes.fromhex("030502")) in baud_packets
         assert [rate for rate, kind, data in baud_packets if kind == 0xd0 and data[6:-1] == BODY
                 ] == [313, 313, 16], baud_packets
@@ -1615,7 +1639,7 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
                      line_sends, expected_rx_acks - received_rx_acks, list(wire_log))
     assert actual[:4] == [
         (6, bytes.fromhex(x))
-        for x in ("048f0100000300", "0400000000", "0401f04b54070005bffe01")
+        for x in ("048f0100000300", "0400000000", "0401f04b54070005bffe03")
     ] + [
         (
             6,

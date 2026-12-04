@@ -23,6 +23,7 @@ mod panic_guard {
     }
 }
 
+pub mod block_cache;
 pub mod diagnostics;
 pub mod hardware;
 pub mod inventory;

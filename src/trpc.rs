@@ -40,11 +40,13 @@ const FEATURE_ORDERED_NATIVE_RESULTS: u16 = 1 << 13;
 const FEATURE_LINK_TIMING: u16 = 1 << 14;
 const FEATURE_NORMAL_STAGE_COMMAND: u16 = 1 << 15;
 const FEATURE_NORMAL_SERVICE_FRAME: u32 = 1 << 16;
+const FEATURE_BLOCK_CACHE: u32 = 1 << 17;
 const HEADER_BYTES: usize = 1 + size_of::<u32>();
 const IMAGE_MAGIC: &[u8; 8] = b"TEKMARFW";
 const GIT_REVISION_BYTES: usize = 40;
 const IMAGE_INFO_BYTES: usize = IMAGE_MAGIC.len() + 2 * size_of::<u16>() + GIT_REVISION_BYTES;
-pub const MAX_REPLY_BYTES: usize = HEADER_BYTES + crate::normal_read::MAX_RESULT;
+pub const MAX_REPLY_BYTES: usize = HEADER_BYTES + crate::block_cache::MAX_ROW;
+const _: () = assert!(crate::block_cache::MAX_ROW >= crate::normal_read::MAX_RESULT);
 const _: () = assert!(crate::normal_read::MAX_RESULT >= crate::diagnostics::CAPTURE_BYTES);
 
 const _: () = assert!(crate::normal_read::MAX_RESULT >= IMAGE_INFO_BYTES);
@@ -113,6 +115,7 @@ impl Reply {
         &self.bytes
     }
 
+    #[inline(never)]
     pub(crate) fn append(&mut self, body: &[u8]) -> bool {
         self.bytes.extend_from_slice(body).is_ok()
     }
@@ -179,10 +182,12 @@ impl<'a> Call<'a> {
         self.response(NULL, &[])
     }
 
+    #[inline(never)]
     pub fn ok(&self, body: &[u8]) -> Reply {
         self.response(self.method, body)
     }
 
+    #[inline(never)]
     pub fn error(&self, reason: BridgeError) -> Reply {
         let mut body = [0; 5];
         body[..4].copy_from_slice(&self.method.to_le_bytes());
@@ -213,7 +218,7 @@ impl<'a> Call<'a> {
                         | FEATURE_LINK_TIMING
                         | FEATURE_NORMAL_STAGE_COMMAND)
                         .to_le_bytes()[1],
-                    FEATURE_NORMAL_SERVICE_FRAME.to_le_bytes()[2],
+                    (FEATURE_NORMAL_SERVICE_FRAME | FEATURE_BLOCK_CACHE).to_le_bytes()[2],
                 ],
             ),
             (REQUEST, FIRMWARE_BUILD) if self.body.is_empty() => {

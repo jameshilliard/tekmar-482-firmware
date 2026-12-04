@@ -1,0 +1,64 @@
+# Normal block cache
+
+The custom gateway keeps the latest identifiable tN4 BlockReport by physical
+port, subnet, normalized node, 16-bit block ID and indexed instance. It stores
+the support mask and exact payload bytes, including unknown blocks and trailing
+extensions. A report is evidence of what a peer reported, not an acknowledgement
+that a host write was applied. The cache runs even with no UART client, no
+trace, and stock reporting disabled. It is volatile and does not operate in Raw.
+
+Normal's existing targeted acquisition also requests display preferences once
+on discovery of a thermostat with mode support. A first report, solicited or
+not, establishes a baseline. Unsupported or never-queried blocks are not
+represented as values. There is no periodic walk of the block address space.
+
+## Host access
+
+Feature bit 17, method `544BF017`, Normal only. All multi-byte fields below
+are little-endian. None of these operations transmits on a tN4 line.
+
+| Service and body | Reply body |
+| --- | --- |
+| Request, empty | `00 capacity:u16 used:u16 generation:u64 missed_reports:u64 read_discoveries:u64 history_capacity:u8 reporting:u8` |
+| Request, `01 cursor:u16` | `01 slot:u16 generation:u64 port:u8 subnet:u8 node:u8 block:u16 support:u8 data...`; `01` alone ends the walk |
+| Request, `02 age:u8` | `02 sequence:u64 gateway_ms:u32 port:u8 subnet:u8 node:u8 block:u16 instance:u8 changed_mask:u8 before[8] after[8]`; `02` alone if empty |
+| Update, one byte 0 or 1 | Echo the setting. Enable (1) or disable (0) shared UART change reporting, initially off. |
+| Report (unsolicited) | A complete row in the same format, or `03` to discard the old snapshot and enumerate again. |
+
+Start at cursor 0, then use returned slot + 1. Slot numbers are storage
+positions, not stable device IDs. Decode selectors from the block payload.
+On a shared connection, listen for Reports **before** enabling reporting, then
+walk the rows while retaining concurrent deltas. A row's generation is the
+whole-cache generation at serialization, not the row's age. Apply newer
+deltas in order; a generation gap, reset notice, reconnect or gateway reboot
+requires a new walk. Do not turn reporting off when one of several clients
+disconnects. Unchanged repeated reports produce no delta. Under UART pressure
+a resync notice replaces lost changes; the gateway never waits for a client.
+
+There are 320 entries, of which up to 12 may simultaneously hold more than
+eight data bytes. A full table preserves existing entries; it does not
+silently evict other devices. An unstoreable replacement is removed rather
+than served stale. Ambiguous layouts, missing selectors and capacity misses
+increment `missed_reports`. A reported address move or detected identity or
+master-subnet change retires affected slots. A real bridge-mode change clears
+the table and subscription. Boot-lifetime counters and the bounded evidence
+history survive mode changes, but not loss of power.
+
+## Testing announcements
+
+Treat changes to user settings as normally announced, **not** as guaranteed.
+A validated BlockRequest (including another peer's) matches only a subsequent
+report on the same line, for a selected address, block and instance, within
+the operation window. Only the first matching response per address qualifies.
+The gateway retains the newest eight cases where that read exposed different
+**supported logical slots** relative to a prior trustworthy baseline with
+the same mask. Age zero is newest; inspect `changed_mask` before interpreting
+the positional before/after arrays. Sequence counts from one; time is wrapping
+MCU uptime in milliseconds. A new baseline, recognized write, known capture
+loss or representation-only padding change is not evidence of a silent edit.
+
+A read of a sensor, runtime counter or mixed-purpose block can legitimately
+find new data. Correlate the specific changed slots, model, and preceding
+trace before attributing a difference to an unannounced configuration edit.
+Overlapping reads, traffic on other lines and unobserved electrical losses
+also limit what one gateway can establish; zero findings is not proof.
