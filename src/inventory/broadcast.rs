@@ -86,6 +86,7 @@ const TTL: u32 = 10;
 pub(super) struct Broadcasts {
     queue: [Queued; CAPACITY],
     len: usize,
+    unavailable_ports: u8,
 }
 
 impl Broadcasts {
@@ -98,6 +99,7 @@ impl Broadcasts {
             ports: 0,
         }; CAPACITY],
         len: 0,
+        unavailable_ports: 0,
     };
     pub(super) fn push(&mut self, value: Value, now: u32) -> bool {
         if let Some(i) = self
@@ -152,19 +154,37 @@ impl Broadcasts {
                 .iter()
                 .any(|q| q.send.value.replaces(tx.value) && q.ports & (1 << port) != 0)
     }
-    pub(super) fn take(&mut self, port: usize, now: u32) -> Option<Broadcast> {
+    pub(super) fn retry_unclaimed(&mut self) {
+        self.unavailable_ports = 0;
+    }
+    pub(super) fn claim<T>(
+        &mut self,
+        port: usize,
+        now: u32,
+        outdoor: &super::outdoor::Outdoor,
+        acquire: impl FnOnce(Broadcast) -> Option<T>,
+    ) -> Option<T> {
+        let bit = 1 << port;
+        if self.unavailable_ports & bit != 0 {
+            return None;
+        }
         let mut i = 0;
         while i < self.len {
             let q = *self.queue.get(i)?;
-            if now.wrapping_sub(q.send.since) >= TTL {
+            if now.wrapping_sub(q.send.since) >= TTL || Self::stale_outdoor(q.send, outdoor) {
                 self.remove(i);
-            } else if q.ports & (1 << port) != 0 {
+            } else if q.ports & bit != 0 {
+                let Some(claimed) = acquire(q.send) else {
+                    // No wire attempt. Retry after the next inventory tick, not every pin poll.
+                    self.unavailable_ports |= bit;
+                    return None;
+                };
                 let slot = self.queue.get_mut(i)?;
-                slot.ports &= !(1 << port);
+                slot.ports &= !bit;
                 if slot.ports == 0 {
                     self.remove(i);
                 }
-                return Some(q.send);
+                return Some(claimed);
             } else {
                 i += 1;
             }
@@ -180,6 +200,33 @@ impl Broadcasts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inventory::outdoor::Outdoor;
+
+    #[test]
+    fn unclaimed_ports_preserve_order_until_retry_or_expiry() {
+        let mut queue = Broadcasts::EMPTY;
+        let outdoor = &Outdoor::EMPTY;
+        for group in [1, 2] {
+            assert!(queue.push(Value::Group(group, 0), 0));
+        }
+        assert!(queue.claim(0, 0, outdoor, |_| None::<Broadcast>).is_none());
+        assert!(
+            queue
+                .claim(0, 0, outdoor, |_| -> Option<Broadcast> {
+                    panic!("busy loop")
+                })
+                .is_none()
+        );
+        assert!(queue.claim(1, 0, outdoor, Some).is_some());
+        queue.retry_unclaimed();
+        assert!(
+            queue
+                .claim(0, 1, outdoor, Some)
+                .is_some_and(|tx| matches!(tx.value, Value::Group(1, 0)))
+        );
+        assert!(queue.claim(0, TTL, outdoor, Some).is_none());
+        assert!(queue.is_empty());
+    }
 
     #[test]
     fn a_full_queue_rejects_a_new_broadcast_without_losing_existing_work() {
@@ -191,7 +238,7 @@ mod tests {
         assert_eq!(queue.len, CAPACITY);
         for i in 0..CAPACITY {
             assert_eq!(
-                queue.take(0, 0).unwrap().frame(0),
+                queue.claim(0, 0, &Outdoor::EMPTY, Some).unwrap().frame(0),
                 Request::gateway(0, message::REAL_TIME_CLOCK_REPORT, &[i as u8; 5]),
             );
         }

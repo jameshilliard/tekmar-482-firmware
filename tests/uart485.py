@@ -23,6 +23,15 @@ LINES = [(4, 0, 1, 28), (11, 1, 1, 13), (6, 0, 2, 22), (10, 1, 0, 17)]
 STATUS = bytes.fromhex("7f700000")
 PEER = bytes.fromhex("12300001a5")
 EXT = 0x544BF000
+EDIT = EXT + 17
+EDIT_KEY = bytes.fromhex("00 12 01 0500 00 00 1f 05 0102030405 0202030405")
+BASELINE_REQUEST = bytes.fromhex("6d70000b 0500 12 01000000 00000000")
+BASELINE = bytes.fromhex("6e712848 0500 1f 0102030405")
+STOCK_UPDATE = bytes.fromhex("6df12089 1201 0500 0102030409")
+STALE_UPDATE = bytes.fromhex("6df00009 1201 0500 0202030405")
+DATE_TIME = 0x1A7
+CLOCK = bytes.fromhex("e807 02 03 04 05 06")
+CLOCK_FRAME = bytes.fromhex("71f00005 06 2c 01 02 18")
 
 
 def rpc(service, method, body=b""):
@@ -91,6 +100,18 @@ def run(image, ram, fast):
         nonlocal stage, entered
         stage, entered = name, now
 
+    def trace_tx(port, body):
+        return any(
+            k == 0xD0 and v[:2] == bytes([1, port]) and v[6:-2] == body
+            for k, v in packets
+        )
+
+    def mux_port_zero(busy):
+        # Temporarily reserve TX (P0.28) for its alternate peripheral.
+        reg, bit = 0xE002C004, 1 << 24
+        mux = int.from_bytes(cpu.mem_read(reg, 4), "little")
+        cpu.mem_write(reg, struct.pack("<I", mux | bit if busy else mux & ~bit))
+
     def advance():
         nonlocal raw
         assert now - entered < 4_000_000, (
@@ -130,6 +151,42 @@ def run(image, ram, fast):
                 k == 6 and v.startswith(rpc(4, EXT + 1, b"\7\0\4")) for k, v in packets
             )
             assert reply(EXT + 4, image[0x100:0x134]) and reply(0x1000, bytes([0, 1]))
+            call(EDIT, EDIT_KEY, True)
+            next_stage("guard-read")
+        elif stage == "guard-read" and trace_tx(0, BASELINE_REQUEST):
+            next_stage("peer-turnaround")
+        elif stage == "peer-turnaround" and now - entered > 60_000:
+            inject((0,), BASELINE)
+            next_stage("receiving-baseline")
+        elif stage == "receiving-baseline" and now - entered > 25_000:
+            # The stock write is queued while the peer's baseline is on the wire.
+            rx.extend(
+                encode(1, bytes([0, 1]) + bytes(4) + STOCK_UPDATE, literal_header=True)
+            )
+            next_stage("guard-result")
+        elif stage == "guard-result" and trace_tx(0, STOCK_UPDATE):
+            results = [v[5:] for k, v in packets if k == 6 and v[:5] == rpc(2, EDIT)]
+            if not results:
+                return
+            assert results == [bytes([0, 1, 1, 0xFF])], results  # Changed, never sent
+            assert not any(w.startswith(protected_bits(STALE_UPDATE)) for w in waves[0])
+            mux_port_zero(True)
+            call(DATE_TIME, CLOCK, True)
+            next_stage("broadcast-pin-busy")
+        elif (
+            stage == "broadcast-pin-busy"
+            and reply(DATE_TIME, CLOCK, True)
+            and now - entered > 100_000
+        ):
+            mux_port_zero(False)
+            next_stage("broadcast-pin-free")
+        elif stage == "broadcast-pin-free" and all(
+            trace_tx(p, CLOCK_FRAME) for p in range(4)
+        ):
+            prefix = protected_bits(CLOCK_FRAME)
+            assert all(sum(w.startswith(prefix) for w in log) == 1 for log in waves)
+            next_stage("peer-gap")
+        elif stage == "peer-gap" and now - entered > 60_000:
             inject(range(4), PEER)
             next_stage("stock-rx")
         elif stage == "stock-rx" and all(

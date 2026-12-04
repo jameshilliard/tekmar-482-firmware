@@ -511,14 +511,22 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                         && let Some(reply) = inventory.command_reply(p)
                     {
                         out.enqueue(Kind::Control, tpck::TRPC, reply.payload());
-                    } else if let Some(tx) = inventory.next_broadcast(p, seconds)
-                        && let Some(req) = tx.frame(p as u8)
+                    } else if let Some((tx, attempt)) =
+                        inventory.claim_broadcast(p, seconds, |tx| {
+                            let req = tx.frame(p as u8)?;
+                            let attempt = Attempt::new(
+                                &req,
+                                INPUTS[p].pin,
+                                t,
+                                Mode::Normal,
+                                errors,
+                                time.millis,
+                            )?;
+                            Some((tx, attempt))
+                        })
                     {
-                        sending[p] =
-                            Attempt::new(&req, INPUTS[p].pin, t, Mode::Normal, errors, time.millis);
-                        if sending[p].is_some() {
-                            owner[p] = NormalTx::Broadcast(tx);
-                        }
+                        sending[p] = Some(attempt);
+                        owner[p] = NormalTx::Broadcast(tx);
                     } else if !foreground
                         && host_read
                         && let Some(req) = reads[p].frame(p as u8)
@@ -591,6 +599,10 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                     let queued = !attempt.started();
                     poll_attempt(attempt, p, may_start, time.millis, &mut timing);
                     if queued && attempt.started() {
+                        if read_mask & (1 << p) != 0 && !matches!(owner[p], NormalTx::HostOperation)
+                        {
+                            reads[p].other_send_started(attempt.body());
+                        }
                         match owner[p] {
                             NormalTx::Setting => inventory.command_started(p),
                             NormalTx::HostOperation => reads[p].started(),

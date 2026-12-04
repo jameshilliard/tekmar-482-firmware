@@ -79,6 +79,12 @@ impl NormalOperation {
             edit.started();
         }
     }
+    /// A local transmission can invalidate a baseline, but never supply a peer report.
+    pub fn other_send_started(&mut self, body: &[u8]) {
+        if let Self::Edit(edit) = self {
+            edit.invalidate_on_change(body);
+        }
+    }
     pub fn heating_edit_target(&self) -> Option<(u8, u8)> {
         match self {
             Self::Edit(edit) => edit.heating_target(),

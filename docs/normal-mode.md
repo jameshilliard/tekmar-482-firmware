@@ -242,7 +242,10 @@ DateTime accepts a little-endian year (2000..2255), month (1..12), day
 consistency. An Update echoes these seven bytes when admitted. Invalid
 fields or a nonempty native transmit queue return seven FF bytes on
 Response:Update. A frame already handed to the line driver is not queued;
-waiting for a serial reply is not queued either.
+waiting for a serial reply is not queued either. If a line's TX pin is
+temporarily unavailable, its broadcast stays queued until the pin is
+claimed or the original ten-second lifetime expires. Other lines proceed
+independently; this does not repeat a transmission that already started.
 
 Each line gets class-1 native 31F with five bytes: minute, weekday OR
 (hour << 3), month minus one, day minus one, year minus 2000. There is

@@ -352,11 +352,11 @@ fn clock_update_admission_and_native_boundaries() {
     assert_eq!(update(&mut inv, &first[..6]), [255; 7]);
     assert_eq!(update(&mut inv, &[0; 8]), [255; 7]);
     assert_eq!(update(&mut inv, &first), first);
-    let tx = inv.next_broadcast(0, 0).unwrap();
+    let tx = inv.claim_broadcast(0, 0, Some).unwrap();
     assert_eq!(update(&mut inv, &last), [255; 7]); // other ports still queued
     for p in 1..PORTS {
         assert_eq!(
-            inv.next_broadcast(p, 0).unwrap().frame(p as u8),
+            inv.claim_broadcast(p, 0, Some).unwrap().frame(p as u8),
             Request::new(p as u8, &[0x71, 0xf0, 0, 5, 0, 1, 0, 0, 0])
         );
     }
@@ -364,7 +364,7 @@ fn clock_update_admission_and_native_boundaries() {
     assert!(!inv.stale_broadcast(0, tx, 0)); // new clock cannot cancel a dequeued frame
     for p in 0..PORTS {
         assert_eq!(
-            inv.next_broadcast(p, 0).unwrap().frame(p as u8),
+            inv.claim_broadcast(p, 0, Some).unwrap().frame(p as u8),
             Request::new(p as u8, &[0x71, 0xf0, 0, 5, 59, 191, 11, 30, 255])
         );
         assert!(!inv.has_broadcast(p));
@@ -389,7 +389,7 @@ fn outdoor_source_precedence_expiry_and_unsent_values() {
     assert!(!inv.has_broadcast(0));
     assert_eq!(host(&mut inv, 0xbe9, 0), 0xbe9);
     assert!(!inv.has_reports());
-    let queued = inv.next_broadcast(0, 0).unwrap();
+    let queued = inv.claim_broadcast(0, 0, Some).unwrap();
     assert_eq!(
         queued.frame(0),
         Request::new(0, &[0x72, 0xf0, 0, 4, 0xe9, 0xb, 0xe9, 0xb])
@@ -399,7 +399,7 @@ fn outdoor_source_precedence_expiry_and_unsent_values() {
     inv.set_reporting(true, 0);
     observe(&mut inv, PORTS - 1, 0, 0, 0x32f, &[0x48, 6, 0, 0], 1);
     assert!(inv.stale_broadcast(0, queued, 1));
-    assert!(inv.next_broadcast(1, 1).is_none()); // don't displace the actual sensor
+    assert!(inv.claim_broadcast(1, 1, Some).is_none()); // don't displace the actual sensor
     assert_eq!(
         inv.next_report(1).unwrap().payload(),
         &[2, 0x17, 1, 0, 0, 0x48, 6]
@@ -410,7 +410,7 @@ fn outdoor_source_precedence_expiry_and_unsent_values() {
     inv.tick(631);
     assert_eq!(address(inv.next_report(631).unwrap()), 1200);
     for p in 0..PORTS {
-        let tx = inv.next_broadcast(p, 631).unwrap();
+        let tx = inv.claim_broadcast(p, 631, Some).unwrap();
         assert_eq!(
             tx.frame(p as u8),
             Request::new(p as u8, &[0x72, 0xf0, 0, 4, 0xb0, 4, 0xb0, 4])
@@ -434,7 +434,7 @@ fn outdoor_request_captures_one_response_per_line_without_extending_a_sample() {
     inv.tick(559); // external-only TTL: 660 s across wrap
     assert_eq!(address(call(&mut inv, 0x117, 1, &[], 559).unwrap()), 0xffff);
     for p in 0..PORTS {
-        let tx = inv.next_broadcast(p, 559).unwrap();
+        let tx = inv.claim_broadcast(p, 559, Some).unwrap();
         assert_eq!(
             tx.frame(p as u8),
             Request::new(p as u8, &[0x72, 0xf0, 0, 4, 0x23, 5, 0x23, 5])
@@ -451,7 +451,7 @@ fn sustained_host_source_renews_on_bus_but_invalid_update_does_not_renew_lease()
         inv.tick(t);
         assert_eq!(address(call(&mut inv, 0x117, 0, &[0, 0], t).unwrap()), 0);
         for p in 0..PORTS {
-            assert_eq!(inv.next_broadcast(p, t).is_some(), t == 0);
+            assert_eq!(inv.claim_broadcast(p, t, Some).is_some(), t == 0);
         }
     }
     inv.tick(599);
@@ -592,14 +592,14 @@ fn broadcasts_send_once_per_line_replace_unsent_group_and_expire() {
     for id in 1..=12 {
         assert!(call(&mut inv, 0x13d, 0, &[id, 1], 10).is_none());
     }
-    let first = inv.next_broadcast(0, 11).unwrap();
+    let first = inv.claim_broadcast(0, 11, Some).unwrap();
     assert_eq!(first.frame(0), Request::new(0, &[0x61, 0xf0, 0, 2, 1, 1]));
     assert!(!inv.stale_broadcast(0, first, 11));
     call(&mut inv, 0x13d, 0, &[1, 0], 12);
     assert!(inv.stale_broadcast(0, first, 12));
     for p in 0..PORTS {
         for id in (2..=12).chain([1]) {
-            let frame = inv.next_broadcast(p, 13).unwrap().frame(p as u8);
+            let frame = inv.claim_broadcast(p, 13, Some).unwrap().frame(p as u8);
             assert_eq!(
                 frame,
                 Request::new(p as u8, &[0x61, 0xf0, 0, 2, id, u8::from(id != 1)])
@@ -608,10 +608,10 @@ fn broadcasts_send_once_per_line_replace_unsent_group_and_expire() {
         assert!(!inv.has_broadcast(p));
     }
     call(&mut inv, 0x13d, 0, &[1, 1], u32::MAX - 3);
-    let tx = inv.next_broadcast(2, 1).unwrap();
+    let tx = inv.claim_broadcast(2, 1, Some).unwrap();
     assert!(!inv.stale_broadcast(2, tx, 5));
     assert!(inv.stale_broadcast(2, tx, 6));
-    assert!(inv.next_broadcast(0, 6).is_none());
+    assert!(inv.claim_broadcast(0, 6, Some).is_none());
     assert!((0..PORTS).all(|p| !inv.has_broadcast(p)));
 }
 

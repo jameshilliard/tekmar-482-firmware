@@ -655,6 +655,7 @@ impl Inventory {
         }
     }
     pub fn tick(&mut self, now: u32) {
+        self.broadcasts.retry_unclaimed();
         self.air_groups.retain(|s| {
             self.ports
                 .get(usize::from(s.port))
@@ -690,13 +691,13 @@ impl Inventory {
     pub fn has_broadcast(&self, p: usize) -> bool {
         self.broadcasts.pending(p)
     }
-    pub fn next_broadcast(&mut self, p: usize, now: u32) -> Option<Broadcast> {
-        while let Some(tx) = self.broadcasts.take(p, now) {
-            if !broadcast::Broadcasts::stale_outdoor(tx, &self.outdoor) {
-                return Some(tx);
-            }
-        }
-        None
+    pub fn claim_broadcast<T>(
+        &mut self,
+        p: usize,
+        now: u32,
+        acquire: impl FnOnce(Broadcast) -> Option<T>,
+    ) -> Option<T> {
+        self.broadcasts.claim(p, now, &self.outdoor, acquire)
     }
     pub fn stale_broadcast(&self, p: usize, tx: Broadcast, now: u32) -> bool {
         self.broadcasts.stale(p, tx, now) || broadcast::Broadcasts::stale_outdoor(tx, &self.outdoor)

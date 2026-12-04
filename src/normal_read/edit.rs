@@ -165,17 +165,19 @@ impl BlockEdit {
             _ => {}
         }
     }
-    pub(super) fn observe(&mut self, body: &[u8]) {
+    pub(super) fn invalidate_on_change(&mut self, body: &[u8]) {
         if matches!(self.phase, Phase::Read | Phase::Listening | Phase::Write)
             && self.address_changed(body)
         {
             self.phase = Phase::Done(End::TargetMoved);
-            return;
-        }
-        if matches!(self.phase, Phase::Listening | Phase::Write) && self.competing_update(body) {
+        } else if matches!(self.phase, Phase::Listening | Phase::Write)
+            && self.competing_update(body)
+        {
             self.phase = Phase::Done(End::Changed);
-            return;
         }
+    }
+    pub(super) fn observe(&mut self, body: &[u8]) {
+        self.invalidate_on_change(body);
         if matches!(self.phase, Phase::Listening | Phase::Write)
             && self.query.matching_bit(body).is_some()
         {
