@@ -190,7 +190,9 @@ and deadline with Normal reads. The gateway sends an addressed `2D7`,
 waits for a fresh matching `2E7`, and compares the support mask and **every
 baseline byte**, including siblings the user did not edit. A mismatch, even
 one observed while waiting to acquire the line for the update, retires the
-transaction without writing. A valid TakingAddress on that port cancels
+transaction without writing. A competing block update to the same destination,
+block and indexed instance after the guard request and before the first write
+bit also ends the edit as baseline changed. A valid TakingAddress on that port cancels
 an unsent edit if either address matches its target, regardless of which
 devices are in the stock inventory. An exact match permits one class-1, source-zero
 `2DF` addressed to that node. Unlike a read, a write that loses arbitration

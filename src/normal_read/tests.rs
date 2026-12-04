@@ -229,6 +229,42 @@ fn guarded_edit_checks_the_entire_baseline_and_never_retries_a_write() {
 }
 
 #[test]
+fn competing_writes_cancel_only_the_addressed_block_instance_before_transmission() {
+    let hours = [0x12, 1, 0x44, 0, 0xff, 0x81, 7, 3, 0x81, 2, 1, 0x81, 0, 0];
+    let report = [0x6e, 0x71, 0x28, 0x46, 0x44, 0, 7, 0x81, 2, 1];
+    let update = [0x6d, 0xf1, 0x20, 0x87, 0x12, 1, 0x44, 0, 0x81, 3, 1];
+    for staged in [false, true] {
+        let mut edit = BlockEdit::parse(&hours, 0).unwrap();
+        edit.sent(Outcome::Ack);
+        if staged {
+            edit.observe(&report);
+        }
+        for index in [4, 5, 6, 7, 8] {
+            let mut unrelated = update;
+            unrelated[index] ^= 1;
+            edit.observe(&unrelated);
+            assert_eq!(edit.writing(), staged);
+            assert!(edit.take_result(0).is_none());
+        }
+        edit.observe(&update);
+        edit.observe(&report);
+        assert!(edit.frame(0).is_none());
+        assert_eq!(
+            &edit.take_result(0).unwrap().payload()[5..],
+            &[0, 1, 0, 0xff]
+        );
+    }
+    let mut edit = BlockEdit::parse(&hours, 0).unwrap();
+    edit.sent(Outcome::Ack);
+    edit.observe(&report);
+    edit.started();
+    edit.observe(&update);
+    edit.expire(WINDOW_MS);
+    edit.sent(Outcome::ArbitrationLost);
+    assert_eq!(&edit.take_result(0).unwrap().payload()[5..], &[0, 0, 0, 2]);
+}
+
+#[test]
 fn guarded_edit_never_updates_an_address_taken_or_vacated_after_admission() {
     let vacated = [0x7e, 0x79, 0x30, 0x82, 0x12, 0x21];
     let taken = [0x7e, 0x71, 0x28, 0x42, 0x43, 0x03];

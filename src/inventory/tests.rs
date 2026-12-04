@@ -706,6 +706,22 @@ fn contested_setting_reads_again_and_ambiguous_delivery_only_verifies() {
 }
 
 #[test]
+fn competing_setup_update_supersedes_an_inflight_target_read() {
+    let mut inv = Inventory::new();
+    observe(&mut inv, 0, 0, 1, 0x2e7, &[0x26, 0, 1, 5], 0);
+    assert!(call(&mut inv, 0x13e, 0, &[24, 0, 0, 40, 6], 0).is_none());
+    expect_block_read(&mut inv, 0x26);
+    observe(&mut inv, 0, 0, 1, 0x2e7, &[0x26, 0, 1, 5], 1);
+    assert!(inv.command_frame(0).is_some());
+    observe(&mut inv, 0, 0, 2, 0x2df, &[0, 1, 0x26, 0, 2], 1);
+    inv.command_sent(0, Outcome::Ack); // Completion belongs to the superseded read.
+    expect_block_read(&mut inv, 0x26);
+    observe(&mut inv, 0, 0, 1, 0x2e7, &[0x26, 0, 1, 2], 2);
+    assert!(inv.command_frame(0).is_none());
+    assert_eq!(&inv.command_reply(0).unwrap().payload()[8..], &[255, 255]);
+}
+
+#[test]
 fn contention_cannot_extend_a_command_or_retarget_a_different_application() {
     let mut inv = Inventory::new();
     observe(&mut inv, 0, 0, 1, 0x2e7, &[0x26, 0, 1, 5], 0);
@@ -1255,6 +1271,48 @@ fn queued_setting_tracks_the_peer_until_the_first_bit() {
             sample(&mut inv, 1, 12);
             assert_eq!(inv.command_reply(0).unwrap().payload()[7], 1);
         }
+    }
+}
+
+#[test]
+fn competing_block_update_requires_a_fresh_read_before_a_setting_write() {
+    for staged in [false, true] {
+        let mut inv = Inventory::new();
+        observe(&mut inv, 0, 0, 1, 0x36f, &[0; 8], 0);
+        assert!(call(&mut inv, 0x127, 0, &[24, 0, 2], 0).is_none());
+        expect_block_read(&mut inv, 3);
+        observe(&mut inv, 0, 0, 1, 0x2e7, &[3, 0, 7, 1, 3, 9], 1);
+        if staged {
+            assert!(inv.command_frame(0).is_some());
+        }
+        for (port, target, block) in [(1, 1, 3), (0, 2, 3), (0, 1, 5)] {
+            observe(
+                &mut inv,
+                port,
+                0,
+                2,
+                0x2df,
+                &[0, target, block, 0, 1, 3, 11],
+                1,
+            );
+            assert_eq!(inv.command_frame_current(0), staged);
+        }
+        observe(&mut inv, 0, 0, 2, 0x2df, &[0, 1, 3, 0, 1, 3, 11], 1);
+        assert!(!inv.command_frame_current(0));
+        expect_block_read(&mut inv, 3);
+        assert!(inv.command_frame(0).is_none());
+        // Only the recipient's report establishes which sibling value it accepted.
+        observe(&mut inv, 0, 0, 1, 0x2e7, &[3, 0, 7, 1, 3, 12], 2);
+        assert_eq!(
+            inv.command_frame(0),
+            Request::new(0, &[0x6d, 0xf0, 0, 7, 0, 1, 3, 0, 2, 3, 12])
+        );
+        inv.command_started(0);
+        observe(&mut inv, 0, 0, 2, 0x2df, &[0, 1, 3, 0, 1, 3, 13], 2);
+        inv.command_sent(0, Outcome::NoAck);
+        expect_block_read(&mut inv, 3);
+        observe(&mut inv, 0, 0, 1, 0x2e7, &[3, 0, 7, 1, 3, 13], 3);
+        assert_eq!(inv.command_reply(0).unwrap().payload()[7], 1);
     }
 }
 

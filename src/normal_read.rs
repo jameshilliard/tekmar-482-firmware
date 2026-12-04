@@ -74,6 +74,11 @@ impl NormalOperation {
     pub fn single_attempt(&self) -> bool {
         matches!(self, Self::Send(_)) || matches!(self, Self::Edit(r) if r.writing())
     }
+    pub fn started(&mut self) {
+        if let Self::Edit(edit) = self {
+            edit.started();
+        }
+    }
     pub fn heating_edit_target(&self) -> Option<(u8, u8)> {
         match self {
             Self::Edit(edit) => edit.heating_target(),

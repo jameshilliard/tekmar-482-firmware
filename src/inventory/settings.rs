@@ -309,7 +309,8 @@ impl Operation {
         }
     }
     pub(super) fn sent(&mut self, outcome: Outcome) {
-        if !self.active() || self.terminal() {
+        // A competing setup update can invalidate a read already on the line.
+        if !self.active() || self.terminal() || self.step == Step::Read {
             return;
         }
         self.step = match (self.step, outcome) {
@@ -328,6 +329,22 @@ impl Operation {
             (Step::Writing, _) => Step::Verify, // possibly delivered; only retry the read
             _ => Step::Done(u16::MAX),
         };
+    }
+    pub(super) fn competing_update(&mut self, update: &block::Update<'_>) {
+        if self.write.is_none() || (self.subnet, self.node) != (update.subnet, update.node) {
+            return;
+        }
+        let setup = self.setting.setup();
+        let dependency = setup.is_some_and(|id| update.block == [id, 0] && self.block != id);
+        if (dependency && matches!(self.step, Step::Read | Step::Reading))
+            || ((dependency || update.block == [self.block, 0])
+                && matches!(self.step, Step::Sample | Step::Write | Step::QueuedWrite))
+        {
+            // A writer's proposal is not a report from the target. Keep the
+            // original deadline and re-read before constructing another write.
+            self.block = setup.unwrap_or(self.block);
+            self.step = Step::Read;
+        }
     }
     pub(super) fn sample(
         &mut self,

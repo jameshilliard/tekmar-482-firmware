@@ -479,6 +479,9 @@ If the update loses arbitration it has not been delivered: reread the
 device, recheck its application or sensor setup where applicable, and
 rebuild the update with the latest sibling values. Changing the underlying
 target ends the transaction; contention does not restart its deadline.
+A competing block update addressed to the same target or its setup before
+the first write bit also requires a fresh read. The other writer's proposed
+bytes do not establish what the device accepted.
 A missed ACK, echo mismatch, bad end or missed timing has uncertain delivery.
 Only readback follows, never a second write. There is no atomic lock
 against another bus writer.

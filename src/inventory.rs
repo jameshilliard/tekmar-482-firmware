@@ -252,9 +252,10 @@ impl Inventory {
         let bus = self.ports.get_mut(port)?;
         bus.link.peer(message);
         if message == message::BLOCK_UPDATE {
-            // The header names the writer; the setting belongs to the payload's destination.
-            if let [dest_subnet, dest_node, block::HEATING_SETUP, 0, _, ..] = data
-                && let Some(i) = bus.mode_target(*dest_subnet, *dest_node, now)
+            let update = block::Update::parse(data)?;
+            bus.job.competing_update(&update);
+            if update.block == [block::HEATING_SETUP, 0]
+                && let Some(i) = bus.mode_target(update.subnet, update.node, now)
                 && let Some(row) = bus.devices.get_mut(i)
             {
                 row.invalidate_mode();

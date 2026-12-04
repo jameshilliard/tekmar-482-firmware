@@ -26,6 +26,7 @@ enum Phase {
     Read,
     Listening,
     Write,
+    Writing,
     Done(End),
     Idle,
 }
@@ -115,7 +116,12 @@ impl BlockEdit {
         })
     }
     pub(super) fn writing(&self) -> bool {
-        self.phase == Phase::Write
+        matches!(self.phase, Phase::Write | Phase::Writing)
+    }
+    pub(super) fn started(&mut self) {
+        if self.phase == Phase::Write {
+            self.phase = Phase::Writing;
+        }
     }
     pub(super) fn heating_target(&self) -> Option<(u8, u8)> {
         (self.query.block == [crate::tn4::block::HEATING_SETUP, 0])
@@ -152,7 +158,7 @@ impl BlockEdit {
                     Phase::Done(End::BaselineFailed)
                 };
             }
-            Phase::Write => {
+            Phase::Write | Phase::Writing => {
                 self.update_tx = outcome_byte(outcome);
                 self.phase = Phase::Done(End::Attempted);
             }
@@ -164,6 +170,10 @@ impl BlockEdit {
             && self.address_changed(body)
         {
             self.phase = Phase::Done(End::TargetMoved);
+            return;
+        }
+        if matches!(self.phase, Phase::Listening | Phase::Write) && self.competing_update(body) {
+            self.phase = Phase::Done(End::Changed);
             return;
         }
         if matches!(self.phase, Phase::Listening | Phase::Write)
@@ -181,6 +191,22 @@ impl BlockEdit {
                 Phase::Done(End::Changed)
             };
         }
+    }
+    fn competing_update(&self, body: &[u8]) -> bool {
+        let Some((header, payload)) = body.split_first_chunk::<HEADER_BYTES>() else {
+            return false;
+        };
+        let header = u32::from_be_bytes(*header);
+        (header >> tn4::MESSAGE_SHIFT) & tn4::MESSAGE_MASK == message::BLOCK_UPDATE
+            && tn4::frame_len(header as u8) == body.len()
+            && tn4::block::Update::parse(payload).is_some_and(|update| {
+                (update.subnet, update.node, update.block)
+                    == (self.query.subnet, self.node, self.query.block)
+                    && update
+                        .fields
+                        .first()
+                        .is_some_and(|v| v & self.query.selector_mask == self.query.selector)
+            })
     }
     fn address_changed(&self, body: &[u8]) -> bool {
         let [a, b, c, d, old_subnet, old_node, ..] = body else {
@@ -208,7 +234,7 @@ impl BlockEdit {
         }
     }
     pub(super) fn expire(&mut self, now: u32) {
-        if !matches!(self.phase, Phase::Done(_) | Phase::Idle)
+        if matches!(self.phase, Phase::Read | Phase::Listening | Phase::Write)
             && now.wrapping_sub(self.start) >= WINDOW_MS
         {
             self.phase = Phase::Done(End::Expired);

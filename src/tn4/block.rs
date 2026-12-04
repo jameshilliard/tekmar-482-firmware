@@ -16,6 +16,28 @@ pub const HUMIDITY_SETUP: u8 = 0xa3;
 pub const HUMIDIFY_TARGETS: u8 = 0xa4;
 pub const DEHUMIDIFY_TARGETS: u8 = 0xa5;
 
+/// BlockUpdate addresses its recipient in the payload, not in the source header.
+pub(crate) struct Update<'a> {
+    pub subnet: u8,
+    pub node: u8,
+    pub block: [u8; 2],
+    pub fields: &'a [u8],
+}
+
+impl<'a> Update<'a> {
+    pub fn parse(payload: &'a [u8]) -> Option<Self> {
+        let [subnet, node, lo, hi, fields @ ..] = payload else {
+            return None;
+        };
+        (!fields.is_empty()).then_some(Self {
+            subnet: *subnet,
+            node: *node,
+            block: [*lo, *hi],
+            fields,
+        })
+    }
+}
+
 pub enum ReportLayout {
     Positional,
     Compact,

@@ -588,11 +588,14 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             }
             if let Some(attempt) = sending[p].as_mut() {
                 if !response[p].busy() && attempt.completion().is_none() {
-                    let queued_setting =
-                        matches!(owner[p], NormalTx::Setting) && !attempt.started();
+                    let queued = !attempt.started();
                     poll_attempt(attempt, p, may_start, time.millis, &mut timing);
-                    if queued_setting && attempt.started() {
-                        inventory.command_started(p);
+                    if queued && attempt.started() {
+                        match owner[p] {
+                            NormalTx::Setting => inventory.command_started(p),
+                            NormalTx::HostOperation => reads[p].started(),
+                            _ => {}
+                        }
                     }
                 }
                 let Some(completion) = attempt.completion() else {
