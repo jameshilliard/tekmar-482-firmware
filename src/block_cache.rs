@@ -7,7 +7,7 @@ pub const INLINE: usize = 8; // one byte for each support-mask bit
 const MAX_DATA: usize = tn4::PAYLOAD_MASK as usize - 3; // block ID and mask
 const LONG_SLOTS: usize = 12;
 const HISTORY: usize = 8;
-pub(crate) const MAX_ROW: usize = 1 + 2 + 8 + 5 + 1 + MAX_DATA;
+pub(crate) const MAX_ROW: usize = 3 + 2 + 8 + 5 + 1 + MAX_DATA;
 const TRUSTED: u8 = 0x80;
 const TOMBSTONE: u8 = 1; // occupied route codes start at 0x20
 const STATS: u8 = 0;
@@ -505,10 +505,10 @@ impl Cache<'_> {
                 while self.slots.get(i).is_some_and(|s| s.key.route <= TOMBSTONE) {
                     i += 1;
                 }
-                self.row(call.ok(&[ROW]), i)
+                self.row(call.ok(call.body), i)
             }
             (service::REQUEST, [AUDIT, age]) if usize::from(*age) < HISTORY => {
-                let mut r = call.ok(&[AUDIT]);
+                let mut r = call.ok(call.body);
                 if u64::from(*age) < self.state.discoveries
                     && let Some(e) = self
                         .state
@@ -577,11 +577,12 @@ mod tests {
                 service: service::REQUEST,
                 body: &[AUDIT, 0],
             });
-            let bytes = &record.payload()[5..];
-            assert_eq!(&bytes[..9], &[2, 1, 0, 0, 0, 0, 0, 0, 0]);
-            assert_eq!(&bytes[9..20], &[0x90, 1, 0, 0, 0, 1, 2, 0x14, 0, 0, 2]);
+            assert_eq!(&record.payload()[5..7], &[AUDIT, 0]);
+            let bytes = &record.payload()[7..];
+            assert_eq!(&bytes[..8], &[1, 0, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(&bytes[8..19], &[0x90, 1, 0, 0, 0, 1, 2, 0x14, 0, 0, 2]);
             assert_eq!(
-                (&bytes[20..28], &bytes[28..36]),
+                (&bytes[19..27], &bytes[27..35]),
                 (&[0; 8][..], &[0, 1, 0, 0, 0, 0, 0, 0][..])
             );
             assert_eq!(&c.notify(slot).payload()[16..], &[0, 1, 2, 0x14, 0, 2, 1]);
@@ -604,6 +605,13 @@ mod tests {
                 .observe(2, &frame(message::BLOCK_REPORT, 6, &data), 0, false)
                 .unwrap();
             assert_eq!(&c.notify(i).payload()[19..], &data);
+            let reply = c.handle(&Call {
+                method: method::NORMAL_BLOCK_CACHE,
+                service: service::REQUEST,
+                body: &[ROW, 0, 0],
+            });
+            assert_eq!(&reply.payload()[5..8], &[ROW, 0, 0]);
+            assert_eq!(&reply.payload()[21..], &data);
             for (stamp, idx) in [0x81, 0, 0x81].into_iter().enumerate() {
                 c.observe(
                     2,

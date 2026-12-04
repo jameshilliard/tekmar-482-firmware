@@ -768,7 +768,8 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
                     phase = "cache-snapshot"
                     extension(0x17, body[:3])
                 elif phase == "cache-snapshot":
-                    assert data[0] == 4 and body == actual[-2][1][5:]
+                    previous = actual[-2][1][5:]
+                    assert data[0] == 4 and body == previous[:3] + previous[1:]
                     phase = "cache-stats"
                     extension(0x17)
                 elif phase == "cache-stats":

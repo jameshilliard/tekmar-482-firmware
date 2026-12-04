@@ -20,13 +20,14 @@ are little-endian. None of these operations transmits on a tN4 line.
 | Service and body | Reply body |
 | --- | --- |
 | Request, empty | `00 capacity:u16 used:u16 generation:u64 missed_reports:u64 read_discoveries:u64 history_capacity:u8 reporting:u8` |
-| Request, `01 cursor:u16` | `01 slot:u16 generation:u64 port:u8 subnet:u8 node:u8 block:u16 support:u8 data...`; `01` alone ends the walk |
-| Request, `02 age:u8` | `02 sequence:u64 gateway_ms:u32 port:u8 subnet:u8 node:u8 block:u16 instance:u8 changed_mask:u8 before[8] after[8]`; `02` alone if empty |
+| Request, `01 cursor:u16` | Echo the request body, then `slot:u16 generation:u64 port:u8 subnet:u8 node:u8 block:u16 support:u8 data...`; echo only ends the walk |
+| Request, `02 age:u8` | Echo the request body, then `sequence:u64 gateway_ms:u32 port:u8 subnet:u8 node:u8 block:u16 instance:u8 changed_mask:u8 before[8] after[8]`; echo only if empty |
 | Update, one byte 0 or 1 | Echo the setting. Enable (1) or disable (0) shared UART change reporting, initially off. |
-| Report (unsolicited) | A complete row in the same format, or `03` to discard the old snapshot and enumerate again. |
+| Report (unsolicited) | `01` followed by the same row starting at `slot` (no request cursor), or `03` to discard the old snapshot and enumerate again. |
 
 Start at cursor 0, then use returned slot + 1. Slot numbers are storage
 positions, not stable device IDs. Decode selectors from the block payload.
+Match the echoed cursor or age before accepting a response on a shared UART.
 On a shared connection, listen for Reports **before** enabling reporting, then
 walk the rows while retaining concurrent deltas. A row's generation is the
 whole-cache generation at serialization, not the row's age. Apply newer
