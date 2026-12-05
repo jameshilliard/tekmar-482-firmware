@@ -44,7 +44,7 @@ enum MasterSearch {
     Ready(u8),
     Waiting {
         since: u32,
-        delay: u8,
+        delay: u16,
         next: u8,
     },
     Mapped,
@@ -70,8 +70,8 @@ const IDLE_MATCH_TICKS: u32 = 39;
 const TICK_US: u32 = 16;
 const BACKOFF_US: u32 = IDLE_MATCHES * IDLE_MATCH_TICKS * TICK_US;
 const INIT_FOLLOWUP_SECONDS: u32 = 30;
-const MASTER_REPLY_SECONDS: u8 = 30;
-const MASTER_RETRIES: u8 = 2;
+const MASTER_REPLY_SECONDS: u16 = 30;
+const MASTER_RETRY_SECONDS: [u16; 7] = [1, 2, 30, 60, 120, 240, 300];
 const FRAME_ERROR_THRESHOLD: u8 = 10;
 const NO_ACK_WEIGHT: u8 = 1 << 4;
 const NO_ACK_THRESHOLD: u8 = 2 * NO_ACK_WEIGHT;
@@ -109,7 +109,7 @@ impl NormalLine {
             self.init = Init::Pending;
         }
         if !self.up && self.sampled_up {
-            self.query = MasterSearch::Idle;
+            self.map_gap(now);
         } else if let MasterSearch::Waiting { since, delay, next } = self.query
             && now.wrapping_sub(since) >= u32::from(delay)
         {
@@ -128,6 +128,17 @@ impl NormalLine {
             // A new source or an explicit replacement list can invalidate the old map.
             // An empty or overlong list from the same source does not replace it.
             self.query = MasterSearch::Ready(0);
+        }
+    }
+
+    /// A lost peer frame could have replaced the map. Coalesce repeated faults.
+    pub fn map_gap(&mut self, now: u32) {
+        if matches!(self.query, MasterSearch::Mapped) {
+            self.query = MasterSearch::Waiting {
+                since: now,
+                delay: MASTER_REPLY_SECONDS,
+                next: 0,
+            };
         }
     }
 
@@ -166,18 +177,17 @@ impl NormalLine {
         match probe {
             LineProbe::MasterQuery => {
                 if let MasterSearch::Ready(attempt) = self.query {
-                    self.query = if attempt < MASTER_RETRIES {
-                        MasterSearch::Waiting {
-                            since: now,
-                            delay: if matches!(outcome, Outcome::Ack | Outcome::NoAck) {
-                                MASTER_REPLY_SECONDS
-                            } else {
-                                1 << attempt
-                            },
-                            next: attempt + 1,
-                        }
+                    let last = MASTER_RETRY_SECONDS.len() - 1;
+                    let retry = MASTER_RETRY_SECONDS[usize::from(attempt).min(last)];
+                    let delay = if matches!(outcome, Outcome::Ack | Outcome::NoAck) {
+                        retry.max(MASTER_REPLY_SECONDS)
                     } else {
-                        MasterSearch::Idle
+                        retry
+                    };
+                    self.query = MasterSearch::Waiting {
+                        since: now,
+                        delay,
+                        next: attempt.saturating_add(1).min(last as u8),
                     };
                 }
             }

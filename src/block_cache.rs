@@ -255,11 +255,12 @@ impl Cache<'_> {
         self.changed();
     }
 
-    pub fn gap(&mut self, port: usize) {
+    pub fn gap(&mut self, port: usize, ms: u32) {
         let Some(read) = self.state.reads.get_mut(port) else {
             return;
         };
         read.nodes = 0;
+        self.repair_line(port, ms);
         if self.state.clean_ports & (1 << port) == 0 {
             return;
         }
@@ -267,7 +268,7 @@ impl Cache<'_> {
         for i in 0..SLOTS {
             let k = self.store.keys[i];
             if k.route > TOMBSTONE && self.routes.includes_port(k.endpoint(), port as u8) {
-                self.store.trust(i, false);
+                self.repair_row(i, ms);
             }
         }
     }
@@ -452,7 +453,7 @@ impl Cache<'_> {
                             && k.block == update.block
                             && self.routes.includes_port(k.endpoint(), port as u8)
                         {
-                            self.store.trust(i, false);
+                            self.repair_row(i, ms);
                         }
                     }
                 }
@@ -489,7 +490,14 @@ impl Cache<'_> {
                 let select = selector_mask(block);
                 if block::report_layout(*mask, body.len()).is_none() || select != 0 && mask & 1 == 0
                 {
-                    self.gap(port);
+                    // The source and block are intact; only these instances are suspect.
+                    let target = self.routes.resolve(path);
+                    for i in 0..SLOTS {
+                        let k = self.store.keys[i];
+                        if k.endpoint() == target && k.block == [*lo, *hi] {
+                            self.repair_row(i, ms);
+                        }
+                    }
                     self.state.missed = self.state.missed.saturating_add(1);
                     self.heard(path, false);
                     return None;
@@ -529,6 +537,9 @@ impl Cache<'_> {
                 let canonical = self.routes.resolve(path);
                 let valid_id =
                     id && mask & 0x1f == 0x1f && body.get(3..5).is_some_and(|j| j != [0, 0]);
+                if valid_id && node != 0 {
+                    self.state.walks.get_mut(port)?.identity_reply(subnet);
+                }
                 self.heard(path, valid_id);
                 self.state.clean_ports |= self.routes.ports(canonical);
                 let key = key.at(canonical);
@@ -545,7 +556,9 @@ impl Cache<'_> {
                 {
                     self.schedule_identity(i, canonical);
                 }
-                if let Some(walk) = self.state.walks.get_mut(usize::from(canonical.port())) {
+                if (!id || valid_id)
+                    && let Some(walk) = self.state.walks.get_mut(usize::from(canonical.port()))
+                {
                     walk.observed(key, ms);
                 }
                 return saved;
@@ -575,6 +588,7 @@ impl Cache<'_> {
                 .flatten()
         }) else {
             self.state.missed = self.state.missed.saturating_add(1);
+            self.repair_missing(key, ms);
             return None;
         };
         let exists = *self.store.keys.get(i)? == key;
@@ -608,6 +622,7 @@ impl Cache<'_> {
                 self.retired(1);
             }
             self.state.missed = self.state.missed.saturating_add(1);
+            self.repair_missing(key, ms);
             return None;
         }
         if !exists {
@@ -822,7 +837,7 @@ mod tests {
             );
             c.observe(0, &read, 2, true);
             c.observe(0, &after, 3, false);
-            c.gap(0);
+            c.gap(0, 3);
             c.observe(0, &read, 4, true);
             c.observe(0, &before, 5, false);
             c.observe(0, &frame(message::TAKING_ADDRESS, 3, &[1, 2]), 6, false);

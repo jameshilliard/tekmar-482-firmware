@@ -101,6 +101,9 @@ impl Store<'_> {
             *f = (*f & !TRUSTED) | if trusted { TRUSTED } else { 0 };
         }
     }
+    pub(super) fn trusted(&self, i: usize) -> bool {
+        self.layout.flags.get(i).is_some_and(|f| f & TRUSTED != 0)
+    }
 
     pub(super) fn needs_walk(&self, i: usize) -> bool {
         self.layout

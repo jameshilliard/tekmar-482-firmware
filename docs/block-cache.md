@@ -13,7 +13,7 @@ Normal listens first. On a live line it requests identity (block 0000) with a
 node bitmap on the master's subnet and its advertised loops. Standalone
 subnet zero and the first addressed block report on a masterless line can
 also start discovery. An identity with a recognized product/J combination
-starts a one-time pass through that model's read catalog, including indexed
+starts an initial pass through that model's read catalog, including indexed
 instances. Availability blocks come first; a reported zero availability
 value suppresses dependent reads. Only a peer report establishes a value,
 including a legitimate empty support mask. Unknown identities are still
@@ -23,11 +23,21 @@ Each line has an independent cursor. Already cached instances, including
 reports heard through a confirmed alternate path, are skipped. Reads use
 class-zero arbitration and yield to stock discovery, targeted reads and
 operator work before transmission. Peer traffic has first use of the line.
-A completed request gets one response window, even if it had no link ACK.
-An incomplete transmission is different: a read that missed a bit deadline
-or lost its driver can be retried twice, after one and two seconds. Background
-reads do not start while another line is transmitting. Silence never creates
-a value and does not cause periodic polling.
+A completed request gets a response window, even if it had no link ACK.
+A read that missed a bit deadline or lost its driver can retry after one
+and two seconds. An unanswered read yields to the rest of the pass; it does
+not mean the device lacks the block. Background reads do not start while
+another line is transmitting.
+
+Each line coalesces outstanding repairs, backing off from one minute to
+15 minutes, subject to higher-priority traffic. A retry walk checks the
+cache in RAM first. Only missing model candidates, unresolved identities
+and previously observed rows made suspect are read on the wire. A capture
+gap schedules verification on the affected routes; an observed block write
+schedules verification of that block, never another write. A returning peer
+can revalidate its own rows. A valid empty support mask is data, not a timeout.
+Trusted rows are not periodically reread. A lost change that produces no
+detectable gap, write, return, or later report/read cannot be reconstructed.
 New identities, invalidated routes and newly advertised instance bits can
 start another pass for the affected endpoint. UART clients
 need neither start a scan nor remain connected. The read plan is generated
@@ -75,7 +85,9 @@ On a shared connection, listen for Reports **before** enabling reporting, then
 walk the rows while retaining concurrent deltas. A row's generation is the
 whole-cache generation at serialization, not the row's age. Apply newer
 deltas in order; a generation gap, reset notice, reconnect or gateway reboot
-requires a new walk. Do not turn reporting off when one of several clients
+requires a new walk. Check the gateway's generation during idle periods:
+a lost final report has no following delta to reveal the gap. Do not turn
+reporting off when one of several clients
 disconnects. Unchanged repeated reports produce no delta. Under UART pressure
 a resync notice replaces lost changes; the gateway never waits for a client.
 

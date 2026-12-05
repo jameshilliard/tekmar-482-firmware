@@ -12,10 +12,10 @@ use tekmar_tn4_firmware::tn4::{ALL_PORTS_MASK, LAST_PORT, MAX_BYTES, PORT_COUNT}
 use tekmar_tn4_firmware::tpck::{capture, raw, trace};
 const MOVE_QUEUE_CAPACITY: usize = 128;
 use embassy_futures::yield_now;
-use tekmar_tn4_firmware::uptime::Uptime;
+use tekmar_tn4_firmware::uptime::{Sample, Uptime};
 use tekmar_tn4_firmware::{
     diagnostics,
-    inventory::{AddressMove, Answer, BlockProbe, Broadcast, Inventory, LineProbe},
+    inventory::{AddressMove, Answer, BlockProbe, Broadcast, Inventory, LineProbe, NormalLine},
     normal_read::{NormalOperation, outcome_byte},
     tn4::{
         Frame, LinkResponse, Receiver, Trailer,
@@ -262,6 +262,11 @@ impl BootResources {
     }
 }
 
+fn receive_gap(cache: &mut Cache, line: &mut NormalLine, port: usize, time: Sample) {
+    cache.gap(port, time.millis);
+    line.map_gap(time.seconds);
+}
+
 pub(crate) async fn run(resources: BootResources) -> ! {
     let BootResources {
         mut cache,
@@ -337,7 +342,7 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             }
             let Some(body) = frame.bytes.get(..len) else {
                 traffic.invalid(p);
-                cache.gap(p);
+                receive_gap(&mut cache, inventory.line(p), p, time);
                 errors.line(p, LineError::BadEnd, time.millis);
                 continue;
             };
@@ -398,7 +403,7 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                         let _ = moves.push_back(moved);
                     }
                 } else {
-                    cache.gap(p);
+                    receive_gap(&mut cache, inventory.line(p), p, time);
                 }
             }
             // Dispatch can queue a full reply or update many devices. Do not
@@ -410,12 +415,12 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             let listening = !reboot && !sending[p].as_ref().is_some_and(Attempt::started);
             let mut fault_at = bus.rx[p].take_drive_fault();
             if fault_at.is_some() {
-                cache.gap(p);
+                receive_gap(&mut cache, inventory.line(p), p, time);
                 errors.line(p, LineError::ResponseDrive, time.millis);
                 inventory.line(p).sent(Outcome::EchoMismatch);
             }
             if let Some(at) = bus.rx[p].take_gap_fault() {
-                cache.gap(p);
+                receive_gap(&mut cache, inventory.line(p), p, time);
                 errors.line(p, LineError::EarlyStart, time.millis);
                 if !raw && listening {
                     inventory.line(p).start_backoff();
@@ -425,7 +430,7 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             if let Some(fault) = bus.rx[p].take_failure() {
                 if !sending[p].as_ref().is_some_and(Attempt::started) {
                     traffic.invalid(p);
-                    cache.gap(p);
+                    receive_gap(&mut cache, inventory.line(p), p, time);
                 }
                 let code = match fault.reason {
                     capture::invalid::STUFFING => LineError::Stuffing,
@@ -454,7 +459,7 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             }
             if bus.rx[p].stuck_dominant() {
                 if !stuck[p] {
-                    cache.gap(p);
+                    receive_gap(&mut cache, inventory.line(p), p, time);
                     errors.line(p, LineError::StuckDominant, time.millis);
                 }
                 stuck[p] = true;

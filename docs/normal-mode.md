@@ -80,13 +80,16 @@ even with serial reporting disabled. The stock application service
 Custom Normal mode starts automatic discovery and background reads one line
 at a time so concurrent sends do not compete for bit timing. A queued probe
 does not reserve other lines. A usable map already received satisfies the
-query without a send. For a missing master map it allows two retries:
-an incomplete transmission backs off one or two seconds; after a complete
-query (with or without link ACK) it allows 30 seconds for a usable map.
+query without a send. A missing master map stays pending. Incomplete sends
+initially retry after one and two seconds. A complete query gives the peer
+at least 30 seconds to answer, even if it produced a link ACK. Further
+attempts back off to one query per five minutes on an unresolved line.
 Only a peer reply on that line listing its nonzero source subnet satisfies
 the search. A header-only reply still establishes the master's address.
-The search stops on success or exhaustion; there is no periodic topology
-poll on standalone or quiet lines. NetworkInit keeps its independent timer.
+Success stops the search. A detected receive gap schedules a fresh check
+since the lost frame could have changed the map. Repeated faults do not
+postpone a check already due. A never-observed line does not acquire a master
+retry timer merely because time passes. NetworkInit keeps its independent timer.
 
 Host setting operations and broadcasts take precedence over a discovery
 frame that has not started. Switching to Raw cancels pending probes;

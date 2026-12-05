@@ -361,7 +361,7 @@ fn master_acquisition_retries_truncated_and_unanswered_queries_until_a_usable_ma
 }
 
 #[test]
-fn a_masterless_line_does_not_poll_forever_or_suppress_network_init() {
+fn missing_maps_keep_a_capped_retry_without_suppressing_init_or_requiring_new_rx() {
     use LineProbe::{MasterQuery, NetworkInit};
     let mut link = NormalLine::COLD;
     link.peer(message::SETPOINT_STATUS);
@@ -374,7 +374,23 @@ fn a_masterless_line_does_not_poll_forever_or_suppress_network_init() {
             link.finished(NetworkInit, Outcome::Ack, time);
         }
     }
-    link.tick(1000);
+    let mut last = 61;
+    for delay in [30, 60, 120, 240, 300, 300, 300] {
+        link.tick(last + delay - 1);
+        assert_eq!(link.pending(), None);
+        last += delay;
+        link.tick(last);
+        assert_eq!(link.pending(), Some(MasterQuery));
+        link.finished(MasterQuery, Outcome::Late, last);
+    }
+    link.master_present(3, &[3], false);
+    link.tick(last + 3000);
+    assert_eq!(link.pending(), None);
+    link.map_gap(last + 3001);
+    link.map_gap(last + 3030);
+    link.tick(last + 3031);
+    assert_eq!(link.pending(), Some(MasterQuery));
+    link.master_present(3, &[3], false);
     assert_eq!(link.pending(), None);
 }
 

@@ -6,8 +6,9 @@ change. Gateway TX, echo, link ACK, invalid link frames, UART queries and
 reads from cache do not establish presence. A confirmed forwarded route
 updates the same logical device; equal addresses on unrelated lines do not.
 The directory works without a host or tracing. A new address queues one
-background identity read unless a usable identity was already reported;
-a completed subnet identity bitmap can satisfy the pending probe. A
+background identity read unless a usable identity was already reported.
+An actual identity reply to a subnet bitmap satisfies that peer's pending
+probe; transmitting the bitmap or seeing its link ACK does not. A
 recognized identity drives the [block warmup](block-cache.md#startup-acquisition).
 
 After more than 150 seconds without attributable RX, the next observation

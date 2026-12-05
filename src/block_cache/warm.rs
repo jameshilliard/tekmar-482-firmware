@@ -1,4 +1,4 @@
-//! One read-only pass per identified endpoint. Never allocate a list of missing rows.
+//! Read-only acquisition and repair. Never allocate a list of missing rows.
 use super::{Cache, Endpoint, Key, SLOTS};
 use crate::inventory::BACKGROUND_REPLY_WINDOW_MS;
 use crate::normal_read::{ALL_NODES, Query};
@@ -13,6 +13,39 @@ const READ_SPACING_MS: u32 = 250;
 const PEER_FIRST_MS: u32 = 250;
 const WALK_SLICE_MS: u32 = 2;
 const MAX_LINK_RETRIES: u8 = 2;
+const REPAIR_DELAYS_MS: [u32; 5] = [60_000, 120_000, 240_000, 480_000, 900_000];
+const DIRECT: u16 = 1 << 8;
+const ZERO: u16 = 1 << 9;
+
+fn survey_mask(direct: u8, loops: &[u8]) -> u8 {
+    let mut mask = 0;
+    for (i, &subnet) in loops.iter().take(8).enumerate() {
+        if subnet != 0 && subnet != direct {
+            mask |= 1 << i;
+        }
+    }
+    mask
+}
+
+/// One deferred pass per line, not one timer per missing block. Repeated faults
+/// do not postpone it. The cursor visits one slot per background work slice.
+#[derive(Clone, Copy, Default)]
+struct Repair {
+    since: Option<u32>,
+    step: u8,
+    slots: u16,
+    surveys: u16,
+}
+
+impl Repair {
+    fn needed(&mut self, ms: u32) {
+        self.since.get_or_insert(ms);
+    }
+    fn due(&self, ms: u32) -> bool {
+        let delay = REPAIR_DELAYS_MS[usize::from(self.step).min(REPAIR_DELAYS_MS.len() - 1)];
+        self.since.is_some_and(|t| ms.wrapping_sub(t) >= delay)
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Rule {
@@ -84,6 +117,9 @@ pub(super) struct Walk {
     last: u32,
     pub(super) peer_at: u32,
     delay: u16,
+    repair: Repair,
+    verifying: bool,
+    survey_answered: bool,
 }
 
 impl Walk {
@@ -104,6 +140,14 @@ impl Walk {
         last: 0,
         peer_at: 0,
         delay: 0,
+        repair: Repair {
+            since: None,
+            step: 0,
+            slots: 0,
+            surveys: 0,
+        },
+        verifying: false,
+        survey_answered: false,
     };
     pub(super) fn seen_zero(&mut self) {
         if !self.zero_seen {
@@ -125,14 +169,14 @@ impl Walk {
         }
     }
     pub(super) fn survey_loops(&mut self, direct: u8, loops: &[u8]) {
-        self.loops = 0;
-        for (i, &subnet) in loops.iter().enumerate() {
-            if subnet != 0 && subnet != direct {
-                self.loops |= 1 << i;
-            }
-        }
+        self.loops = survey_mask(direct, loops);
+        // A replacement map has its own survey; old loop indices are not addresses.
+        self.repair.surveys &= DIRECT | ZERO;
     }
     pub(super) fn invalidate(&mut self) {
+        if self.pending.is_some() {
+            self.repair.needed(self.last);
+        }
         self.plan = None;
         self.item = 0;
         self.ordinal = 0;
@@ -159,9 +203,55 @@ impl Walk {
             }
         }
     }
+    pub(super) fn identity_reply(&mut self, subnet: u8) {
+        if self
+            .pending
+            .is_some_and(|k| k.node() == 0 && k.subnet == subnet)
+        {
+            self.survey_answered = true;
+        }
+    }
 }
 
 impl Cache<'_> {
+    pub(super) fn repair_row(&mut self, slot: usize, ms: u32) {
+        let Some(&key) = self.store.keys.get(slot) else {
+            return;
+        };
+        self.store.trust(slot, false);
+        if key.node() != 0 {
+            self.repair_missing(key, ms);
+        }
+    }
+
+    pub(super) fn repair_missing(&mut self, key: Key, ms: u32) {
+        if let Some(w) = self.state.walks.get_mut(usize::from(key.port())) {
+            w.repair.needed(ms);
+        }
+    }
+
+    pub(super) fn repair_line(&mut self, port: usize, ms: u32) {
+        if let Some(w) = self.state.walks.get_mut(port) {
+            if !w.zero_seen
+                && w.fallback.is_none()
+                && self.routes.direct(port).is_none()
+                && self.state.clean_ports & (1 << port) == 0
+            {
+                return;
+            }
+            w.repair.needed(ms);
+            if w.zero_seen {
+                w.repair.surveys |= ZERO;
+            }
+            if self.routes.direct(port).or(w.fallback).is_some() {
+                w.repair.surveys |= DIRECT;
+            }
+            if let Some(loops) = self.routes.loops(port) {
+                w.repair.surveys |=
+                    u16::from(survey_mask(self.routes.direct(port).unwrap_or(0), loops));
+            }
+        }
+    }
     pub(super) fn newly_available(&self, key: Key, mask: u8, body: &[u8]) -> bool {
         // Only reconsider a completed or bypassed dependency. An on-time answer
         // to our own parent read will be used later in this same pass.
@@ -201,6 +291,8 @@ impl Cache<'_> {
                 || w.zero_pending
                 || w.loops != 0
                 || self.state.presence.probe_due(port)
+                || w.repair.slots != 0
+                || w.repair.due(ms)
                 || w.pending.is_some())
                 && ms.wrapping_sub(w.last) >= u32::from(w.delay)
                 && ms.wrapping_sub(w.peer_at) >= PEER_FIRST_MS
@@ -226,11 +318,48 @@ impl Cache<'_> {
         let mut w = *self.state.walks.get(port)?;
         if w.sent {
             w.sent = false;
-            w.pending = None;
+            if let Some(k) = w.pending.take()
+                && (k.node() != 0 || !w.survey_answered)
+            {
+                w.repair.needed(ms);
+                if k.node() == 0 {
+                    if k.subnet == 0 {
+                        w.repair.surveys |= ZERO;
+                    } else if Some(k.subnet) == self.routes.direct(port).or(w.fallback) {
+                        w.repair.surveys |= DIRECT;
+                    } else if let Some(i) =
+                        self.routes.loops(port)?.iter().position(|&s| s == k.subnet)
+                    {
+                        w.repair.surveys |= 1 << i;
+                    }
+                }
+            }
+        }
+        if w.left == 0 && w.pending.is_none() && w.repair.due(ms) {
+            w.repair.since = None;
+            w.repair.step = w
+                .repair
+                .step
+                .saturating_add(1)
+                .min((REPAIR_DELAYS_MS.len() - 1) as u8);
+            w.repair.slots = SLOTS as u16;
+            w.left = SLOTS as u16;
+            let surveys = core::mem::take(&mut w.repair.surveys);
+            w.zero_pending |= surveys & ZERO != 0;
+            if surveys & DIRECT != 0 {
+                w.master = w.master.or(self.routes.direct(port)).or(w.fallback);
+            }
+            w.loops |= surveys as u8;
+            self.state.presence.retry_probes(port as u8);
         }
         w.pause(ms, WALK_SLICE_MS);
         if w.pending.is_none() {
+            w.verifying = false;
+            w.survey_answered = false;
             w.pending = self.choose(port as u8, &mut w);
+            if w.left == 0 && w.pending.is_none() && w.repair.since.is_none() {
+                w.repair.step = 0;
+            }
         }
         *self.state.walks.get_mut(port)? = w;
         let key = w.pending?;
@@ -250,6 +379,21 @@ impl Cache<'_> {
         }
         if let Some(path) = self.state.presence.next_probe(port) {
             return Some(Key::identity(path));
+        }
+        if let Some(i) = w.repair.slots.checked_sub(1) {
+            w.repair.slots = i;
+            let i = usize::from(i);
+            let key = *self.store.keys.get(i)?;
+            if key.route > super::TOMBSTONE && key.port() == port && key.node() != 0 {
+                if key == Key::identity(key.endpoint()) {
+                    self.store.walk_flag(i, true);
+                }
+                if !self.store.trusted(i) {
+                    w.verifying = true;
+                    return Some(key);
+                }
+            }
+            return None;
         }
         if w.left == 0 {
             return None;
@@ -305,12 +449,9 @@ impl Cache<'_> {
                 return;
             }
             w.retries = 0;
-            if key.node() == 0 && matches!(outcome, Some(Outcome::Ack | Outcome::NoAck)) {
-                self.state.presence.surveyed(port as u8, key.subnet);
-            }
             if key.node() != 0 {
                 // A directed identity read is independent of the catalog cursor.
-                if key != Key::identity(key.endpoint()) {
+                if !w.verifying && key != Key::identity(key.endpoint()) {
                     w.ordinal += 1;
                 }
             } else if key.subnet == 0 {

@@ -25,7 +25,7 @@ fn last_heard_requires_rx_and_unchanged_rx_is_not_a_lifecycle_change() {
         let f = frame(message::SETPOINT_STATUS, 3, &[0; 8]);
         c.observe(0, &f, 0, true);
         c.observe(0, &frame(message::BLOCK_REQUEST, 0, READ), 0, false);
-        c.gap(0);
+        c.gap(0, 0);
         assert_eq!(request(c, service::REQUEST, &[])[2], 0);
         c.observe(0, &f, 0, false);
         let new = c.presence_report().unwrap();
@@ -72,6 +72,23 @@ fn pressure_reclaims_a_whole_quiet_devices_settings_not_its_identity_or_other_de
         let slot = c.entry(Key::identity(Endpoint::at(0, 1, 1))).unwrap();
         assert!(c.store.needs_walk(slot));
     })
+}
+
+#[test]
+fn a_return_without_a_wire_fault_invalidates_only_that_peers_values() {
+    check(|c| {
+        report(c, 1, 0x14, &[1]);
+        report(c, 2, 0x14, &[2]);
+        c.presence_time(200);
+        c.observe(0, &frame(message::SETPOINT_STATUS, 1, &[]), 200_000, false);
+        for (n, trusted) in [(1, false), (2, true)] {
+            let k = Key {
+                block: [0x14, 0],
+                ..Key::identity(Endpoint::at(0, 1, n))
+            };
+            assert_eq!(c.store.trusted(c.entry(k).unwrap()), trusted);
+        }
+    });
 }
 #[test]
 fn payload_pressure_and_recent_only_saturation_have_distinct_outcomes() {

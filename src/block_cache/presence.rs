@@ -1,5 +1,5 @@
 //! Normal-mode directory of actual peer RX, separate from block values and TX counters.
-use super::{Cache, Endpoint, Key, Routes, TOMBSTONE};
+use super::{Cache, Endpoint, Key, Routes, SLOTS, TOMBSTONE};
 use crate::tn4::{NODE_MASK, PORT_COUNT};
 use crate::trpc::{BridgeError, Call, Reply, method, service};
 
@@ -12,6 +12,7 @@ const NEEDS_ID: u8 = 1;
 const HAS_ROWS: u8 = 2;
 const HAS_BYTES: u8 = 4;
 const REWARM: u8 = 8;
+const RETRY_ID: u8 = 16;
 const NEW: u8 = 1;
 const RETURNED: u8 = 2;
 const RESYNC: u8 = 3;
@@ -144,22 +145,23 @@ impl Directory {
             let p = *self.paths.get(i)?;
             let f = self.flags.get_mut(i)?;
             if p.port() == port && *f & NEEDS_ID != 0 {
-                *f &= !NEEDS_ID;
+                *f = (*f & !NEEDS_ID) | RETRY_ID;
                 return Some(p);
             }
         }
         self.probes &= !(1 << port);
         None
     }
-    pub(super) fn surveyed(&mut self, port: u8, subnet: u8) {
+    pub(super) fn retry_probes(&mut self, port: u8) {
         for (p, f) in self
             .paths
             .iter()
             .zip(&mut self.flags)
             .take(usize::from(self.used))
         {
-            if p.port() == port && p.subnet == subnet {
-                *f &= !NEEDS_ID;
+            if p.port() == port && *f & RETRY_ID != 0 {
+                *f |= NEEDS_ID;
+                self.probes |= 1 << port;
             }
         }
     }
@@ -214,13 +216,22 @@ impl Cache<'_> {
         };
         *last = p.now;
         if identity {
-            p.flags[i] &= !NEEDS_ID;
+            p.flags[i] &= !(NEEDS_ID | RETRY_ID);
         } else if kind.is_some() {
             p.flags[i] |= NEEDS_ID;
             p.probes |= 1 << ep.port();
         }
         if let Some(kind) = kind {
             p.changed(Notice::Row(i as u8, kind));
+            if kind == RETURNED {
+                // A peer may have changed while disconnected without generating a line fault.
+                let ms = p.now.wrapping_mul(1000);
+                for slot in 0..SLOTS {
+                    if self.store.keys[slot].endpoint() == ep {
+                        self.repair_row(slot, ms);
+                    }
+                }
+            }
         }
     }
     pub(super) fn has_value(&mut self, key: Key, bytes: bool) {
