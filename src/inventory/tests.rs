@@ -255,6 +255,24 @@ fn line_discovery_is_per_port_and_not_device_presence() {
 }
 
 #[test]
+fn a_cold_line_retries_unsent_init_but_not_a_completed_broadcast() {
+    let mut link = NormalLine::COLD;
+    let mut t = u32::MAX - 2;
+    for delay in [1, 2, 30, 60, 120, 240, 300, 300] {
+        link.tick(t);
+        assert_eq!(link.pending(), Some(LineProbe::NetworkInit));
+        link.finished(LineProbe::NetworkInit, Outcome::Late, t);
+        link.tick(t.wrapping_add(delay - 1));
+        assert_eq!(link.pending(), None);
+        t = t.wrapping_add(delay);
+    }
+    link.tick(t);
+    link.finished(LineProbe::NetworkInit, Outcome::NoAck, t);
+    link.tick(t.wrapping_add(3600));
+    assert_eq!(link.pending(), None);
+}
+
+#[test]
 fn master_routes_from_its_header_without_a_hydronic_payload() {
     let mut inv = Inventory::new();
     let key = 3101u16.to_le_bytes();

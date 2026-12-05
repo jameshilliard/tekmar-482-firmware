@@ -89,7 +89,9 @@ the search. A header-only reply still establishes the master's address.
 Success stops the search. A detected receive gap schedules a fresh check
 since the lost frame could have changed the map. Repeated faults do not
 postpone a check already due. A never-observed line does not acquire a master
-retry timer merely because time passes. NetworkInit keeps its independent timer.
+retry timer merely because time passes. NetworkInit keeps its independent
+timer: a truncated send is retried with capped backoff, but a completed
+broadcast is not repeated just because a connector is silent.
 
 Host setting operations and broadcasts take precedence over a discovery
 frame that has not started. Switching to Raw cancels pending probes;

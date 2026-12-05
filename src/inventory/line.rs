@@ -33,7 +33,11 @@ enum Init {
     #[default]
     Cold,
     AfterLinkUp(u32),
-    Pending,
+    Pending(u8),
+    Retry {
+        since: u32,
+        attempt: u8,
+    },
     Done,
 }
 
@@ -71,10 +75,14 @@ const TICK_US: u32 = 16;
 const BACKOFF_US: u32 = IDLE_MATCHES * IDLE_MATCH_TICKS * TICK_US;
 const INIT_FOLLOWUP_SECONDS: u32 = 30;
 const MASTER_REPLY_SECONDS: u16 = 30;
-const MASTER_RETRY_SECONDS: [u16; 7] = [1, 2, 30, 60, 120, 240, 300];
+const LINE_RETRY_SECONDS: [u16; 7] = [1, 2, 30, 60, 120, 240, 300];
 const FRAME_ERROR_THRESHOLD: u8 = 10;
 const NO_ACK_WEIGHT: u8 = 1 << 4;
 const NO_ACK_THRESHOLD: u8 = 2 * NO_ACK_WEIGHT;
+
+fn retry_delay(attempt: u8) -> u16 {
+    LINE_RETRY_SECONDS[usize::from(attempt).min(LINE_RETRY_SECONDS.len() - 1)]
+}
 
 impl NormalLine {
     pub(super) const COLD: Self = Self {
@@ -106,7 +114,11 @@ impl NormalLine {
         } else if matches!(self.init, Init::Cold)
             || matches!(self.init, Init::AfterLinkUp(since) if now.wrapping_sub(since) >= INIT_FOLLOWUP_SECONDS)
         {
-            self.init = Init::Pending;
+            self.init = Init::Pending(0);
+        } else if let Init::Retry { since, attempt } = self.init
+            && now.wrapping_sub(since) >= u32::from(retry_delay(attempt))
+        {
+            self.init = Init::Pending(attempt.saturating_add(1));
         }
         if !self.up && self.sampled_up {
             self.map_gap(now);
@@ -145,7 +157,7 @@ impl NormalLine {
     pub fn pending(&self) -> Option<LineProbe> {
         if matches!(self.query, MasterSearch::Ready(_)) {
             Some(LineProbe::MasterQuery)
-        } else if matches!(self.init, Init::Pending) {
+        } else if matches!(self.init, Init::Pending(_)) {
             Some(LineProbe::NetworkInit)
         } else {
             (self.identity_node != 0).then_some(LineProbe::Identity {
@@ -171,14 +183,10 @@ impl NormalLine {
             self.identity_node = 0;
             return;
         }
-        if self.pending() != Some(probe) {
-            return; // A peer or a newer link-up already changed the pending action.
-        }
         match probe {
             LineProbe::MasterQuery => {
                 if let MasterSearch::Ready(attempt) = self.query {
-                    let last = MASTER_RETRY_SECONDS.len() - 1;
-                    let retry = MASTER_RETRY_SECONDS[usize::from(attempt).min(last)];
+                    let retry = retry_delay(attempt);
                     let delay = if matches!(outcome, Outcome::Ack | Outcome::NoAck) {
                         retry.max(MASTER_REPLY_SECONDS)
                     } else {
@@ -187,11 +195,22 @@ impl NormalLine {
                     self.query = MasterSearch::Waiting {
                         since: now,
                         delay,
-                        next: attempt.saturating_add(1).min(last as u8),
+                        next: attempt.saturating_add(1),
                     };
                 }
             }
-            LineProbe::NetworkInit => self.init = Init::Done,
+            LineProbe::NetworkInit => {
+                if let Init::Pending(attempt) = self.init {
+                    self.init = if matches!(outcome, Outcome::Ack | Outcome::NoAck) {
+                        Init::Done
+                    } else {
+                        Init::Retry {
+                            since: now,
+                            attempt,
+                        }
+                    };
+                }
+            }
             LineProbe::Identity { .. } => {}
         }
     }
