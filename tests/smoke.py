@@ -283,11 +283,13 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
             inject(bytes.fromhex("7ff05000"), port=1, after=end)
         elif phase == "line-up" and all(any(b == master for b, _ in tx) for tx in line_sends[:2]):
             phase = "line-wait"
-            # Only the peer on port 1 suppresses the 30-second follow-up.
-            jump_at = inject(bytes.fromhex("7df05000"), port=1) + 20_000
-        elif phase == "line-wait" and len(line_sends[0]) == 3:
-            query_at, init_at = (at for _, at in line_sends[0][1:])
-            assert abs(init_at - query_at - 30_000_000) < 250_000
+            # Only port 1 returns a usable map and suppresses its NetworkInit.
+            end = inject(bytes.fromhex("7ff05001 05"), port=1)
+            jump_at = inject(bytes.fromhex("7df05000"), port=1, after=end) + 20_000
+        elif phase == "line-wait" and len(line_sends[0]) == 4:
+            query_at, retry_at, init_at = (at for _, at in line_sends[0][1:])
+            assert abs(retry_at - query_at - 30_000_000) < 250_000
+            assert retry_at < init_at < retry_at + 1_000_000
             phase = "line-check"
             discovery_end = clock + 1_200_000
         elif phase == "line-backoff" and len(line_sends[2]) == 2:
@@ -577,7 +579,7 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
                 if discovery_end is not None and clock >= discovery_end:
                     discovery_end = None
                     assert [[b for b, _ in tx] for tx in line_sends] == [
-                        [init, master, init], [init, master], [init], [init], [init],
+                        [init, master, master, init], [init, master], [init], [init], [init],
                     ]
                     phase = "line-backoff"
                     # The cold init already missed its ACK (+16). One framing

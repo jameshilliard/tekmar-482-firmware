@@ -21,6 +21,81 @@ fn report(c: &mut Cache, port: u8, data: &[u8]) -> Option<usize> {
     peer(c, port, 0x21, 4, message::BLOCK_REPORT, data)
 }
 
+fn settle(c: &mut Cache) {
+    for _ in 0..SLOTS {
+        c.reconcile_next();
+    }
+    assert!(!c.routes_pending());
+}
+
+#[test]
+fn late_map_recovers_a_full_cache_without_a_repeat_identity() {
+    check(|c| {
+        peer(c, 0, 0x21, 31, message::MASTER_PRESENT, LOOPS);
+        // A header alone does not establish whether the second line forwards the first.
+        peer(c, 1, 0x22, 31, message::MASTER_PRESENT, &[]);
+        let count = 350u16;
+        let rows = |c: &mut Cache, n: u16| {
+            let [lo, hi] = (0x200 + n).to_le_bytes();
+            for p in [1, 0] {
+                report(c, p, &[lo, hi, 1, lo]);
+            }
+        };
+        for p in [0, 1] {
+            report(c, p, ID);
+        }
+        settle(c);
+        for n in 0..count {
+            rows(c, n);
+        }
+        assert_eq!(usize::from(c.state.used), SLOTS);
+        assert_eq!(c.routes.groups(), 0);
+        assert!(c.state.missed > 0);
+
+        peer(c, 1, 0x22, 31, message::MASTER_PRESENT, LOOPS);
+        settle(c); // No identity, setting or other frame after the recovered map.
+        assert_eq!(c.routes.groups(), 1);
+        assert_eq!(usize::from(c.state.used), SLOTS / 2);
+        peer(c, 1, 0x22, 31, message::MASTER_PRESENT, LOOPS);
+        assert!(!c.routes_pending());
+        let misses = c.state.missed;
+        for n in 0..count {
+            rows(c, n);
+        }
+        assert_eq!(c.state.used, count + 1);
+        assert_eq!(c.store.payload_used(), count + 6);
+        assert_eq!(c.state.missed, misses);
+        assert!(c.state.reset_notice);
+    });
+}
+
+#[test]
+fn rechecking_old_identities_does_not_merge_independent_or_conflicting_routes() {
+    check(|c| {
+        for p in [0, 1] {
+            report(c, p, ID);
+        }
+        peer(c, 0, 0x21, 31, message::MASTER_PRESENT, LOOPS);
+        for data in [&[][..], &[0x22, 0x21], &[0x22; 9]] {
+            peer(c, 1, 0x22, 31, message::MASTER_PRESENT, data);
+            settle(c);
+            assert_eq!(c.routes.groups(), 0);
+            assert_eq!(c.state.used, 2);
+        }
+        // Independent lines can have the same direct subnet and product identity.
+        peer(c, 1, 0x21, 31, message::MASTER_PRESENT, LOOPS);
+        report(c, 1, ID);
+        settle(c);
+        assert_eq!(c.routes.groups(), 0);
+        peer(c, 1, 0x22, 31, message::MASTER_PRESENT, LOOPS);
+        let mut changed = *ID.first_chunk::<9>().unwrap();
+        changed[8] += 1;
+        report(c, 1, &changed);
+        settle(c);
+        assert_eq!((c.routes.groups(), c.state.used), (0, 2));
+    });
+}
+
 #[test]
 fn confirmed_second_path_updates_the_same_slot_without_losing_unique_blocks() {
     check(|c| {

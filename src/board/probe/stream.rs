@@ -657,11 +657,15 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             }
             // Background work on independent lines need not compete for the
             // bit timers. A queued read never blocks a ready line or foreground TX.
-            if matches!(owner[p], NormalTx::CacheRead)
-                && sending[p].as_ref().is_some_and(|a| !a.started())
+            if matches!(
+                owner[p],
+                NormalTx::CacheRead | NormalTx::Discovery(_) | NormalTx::Probe(_)
+            ) && sending[p].as_ref().is_some_and(|a| !a.started())
             {
-                may_start &= cache.warm_quiet(p, time.millis)
-                    && !sending.iter().flatten().any(Attempt::started);
+                may_start &= !sending.iter().flatten().any(Attempt::started);
+                if matches!(owner[p], NormalTx::CacheRead) {
+                    may_start &= cache.warm_quiet(p, time.millis);
+                }
             }
             if let Some(attempt) = sending[p].as_mut() {
                 if !response[p].busy() && attempt.completion().is_none() {
@@ -728,7 +732,9 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                         NormalTx::Probe(probe) => inventory.probe_sent(probe, time.millis),
                         NormalTx::CacheRead => cache.warm_finished(p, time.millis, Some(result)),
                         NormalTx::HostOperation => reads[p].sent(result, time.millis),
-                        NormalTx::Discovery(probe) => inventory.line(p).finished(probe),
+                        NormalTx::Discovery(probe) => {
+                            inventory.line(p).finished(probe, result, seconds)
+                        }
                         _ => {}
                     }
                     continue;
@@ -759,6 +765,15 @@ pub(crate) async fn run(resources: BootResources) -> ! {
         let after_lines = crate::board::panel::now();
         timing.end_lines(after_lines);
         panel.poll_at(after_lines);
+        if !raw
+            && !reboot
+            && cache.routes_pending()
+            && !sending.iter().flatten().any(Attempt::started)
+            && !response.iter().any(LinkResponse::busy)
+            && bus.rx.iter().all(|line| line.idle())
+        {
+            cache.reconcile_next();
+        }
         if out.can_receive()
             && let Some(moved) = moves.pop_front()
         {

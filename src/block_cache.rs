@@ -122,6 +122,7 @@ pub struct State {
     pub subscribed: bool,
     pub reset_notice: bool,
     used: u16,
+    route_cursor: u16,
     generation: u64,
     discoveries: u64,
     missed: u64,
@@ -150,6 +151,7 @@ impl State {
         subscribed: false,
         reset_notice: false,
         used: 0,
+        route_cursor: 0,
         generation: 0,
         discoveries: 0,
         missed: 0,
@@ -244,6 +246,7 @@ impl Cache<'_> {
         self.routes.clear();
         self.state.presence.reset();
         self.state.used = 0;
+        self.state.route_cursor = 0;
         self.state.reads.fill(Read::default());
         self.state.walks.fill(warm::Walk::EMPTY);
         self.state.clean_ports = 0;
@@ -350,6 +353,29 @@ impl Cache<'_> {
         }
     }
 
+    pub fn routes_pending(&self) -> bool {
+        self.state.route_cursor != 0
+    }
+
+    /// Revisit evidence already in RAM after a map changes, even if peers stay quiet.
+    /// Examine a single stable slot between passes servicing the capture pins.
+    pub fn reconcile_next(&mut self) {
+        let Some(i) = self.state.route_cursor.checked_sub(1) else {
+            return;
+        };
+        self.state.route_cursor = i;
+        if let Some(&key) = self.store.keys.get(usize::from(i))
+            && key.route > TOMBSTONE
+            && key == Key::identity(key.endpoint())
+            && self
+                .routes
+                .home(key.endpoint())
+                .is_some_and(|home| home != key.endpoint())
+        {
+            self.learn(key.endpoint(), None);
+        }
+    }
+
     pub fn expire(&mut self, ms: u32) {
         for r in &mut self.state.reads {
             if ms.wrapping_sub(r.at) >= crate::normal_read::WINDOW_MS {
@@ -443,13 +469,15 @@ impl Cache<'_> {
                 if changed {
                     self.forget(port as u8, None);
                 }
-                if first || changed {
-                    self.state.walks.get_mut(port)?.discover(subnet);
-                }
                 if let Some(loops) = self.routes.loops(port)
                     && (first || changed || Some(loops) != old_loops.as_ref())
                 {
-                    self.state.walks.get_mut(port)?.survey_loops(subnet, loops);
+                    let walk = self.state.walks.get_mut(port)?;
+                    walk.discover(subnet);
+                    walk.survey_loops(subnet, loops);
+                    if self.state.used != 0 {
+                        self.state.route_cursor = SLOTS as u16;
+                    }
                 }
                 while let Some(home) = self.routes.invalid_home() {
                     self.forget(home.port(), Some((home.subnet, home.node())));

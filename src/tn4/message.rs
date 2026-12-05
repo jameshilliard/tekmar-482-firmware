@@ -35,6 +35,12 @@ pub const NETWORK_INIT_REQUEST: u32 = 0x3df;
 pub const TAKING_ADDRESS: u32 = 0x3e7;
 pub const MASTER_QUERY: u32 = 0x3f7;
 pub const MASTER_PRESENT: u32 = 0x3ff;
+pub const MASTER_LOOP_SLOTS: usize = 8;
+
+/// A header identifies a master; only a loop list naming its subnet can establish routes.
+pub fn has_master_map(subnet: u8, loops: &[u8]) -> bool {
+    subnet != 0 && loops.len() <= MASTER_LOOP_SLOTS && loops.contains(&subnet)
+}
 
 pub const fn is_stage_command(id: u32) -> bool {
     matches!(

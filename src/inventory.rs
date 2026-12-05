@@ -299,7 +299,9 @@ impl Inventory {
             return None;
         }
         if message == message::MASTER_PRESENT {
-            if bus.subnet.replace(subnet).is_some_and(|old| old != subnet) {
+            let moved = bus.subnet.replace(subnet).is_some_and(|old| old != subnet);
+            bus.link.master_present(subnet, data, moved);
+            if moved {
                 self.air_groups.retain(|s| usize::from(s.port) != port);
                 self.mode_reads.forget_port(port);
                 if bus.job.active() {

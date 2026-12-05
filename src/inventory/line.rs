@@ -38,10 +38,23 @@ enum Init {
 }
 
 #[derive(Clone, Copy, Default)]
+enum MasterSearch {
+    #[default]
+    Idle,
+    Ready(u8),
+    Waiting {
+        since: u32,
+        delay: u8,
+        next: u8,
+    },
+    Mapped,
+}
+
+#[derive(Clone, Copy, Default)]
 pub struct NormalLine {
     up: bool,
     sampled_up: bool,
-    query: bool,
+    query: MasterSearch,
     identity_node: u8,
     identity_subnet: u8,
     errors: u8,
@@ -57,6 +70,8 @@ const IDLE_MATCH_TICKS: u32 = 39;
 const TICK_US: u32 = 16;
 const BACKOFF_US: u32 = IDLE_MATCHES * IDLE_MATCH_TICKS * TICK_US;
 const INIT_FOLLOWUP_SECONDS: u32 = 30;
+const MASTER_REPLY_SECONDS: u8 = 30;
+const MASTER_RETRIES: u8 = 2;
 const FRAME_ERROR_THRESHOLD: u8 = 10;
 const NO_ACK_WEIGHT: u8 = 1 << 4;
 const NO_ACK_THRESHOLD: u8 = 2 * NO_ACK_WEIGHT;
@@ -65,7 +80,7 @@ impl NormalLine {
     pub(super) const COLD: Self = Self {
         up: false,
         sampled_up: false,
-        query: false,
+        query: MasterSearch::Idle,
         identity_node: 0,
         identity_subnet: 0,
         errors: 0,
@@ -84,18 +99,40 @@ impl NormalLine {
 
     pub(super) fn tick(&mut self, now: u32) {
         if self.up && !self.sampled_up {
-            self.query = true;
+            if !matches!(self.query, MasterSearch::Mapped) {
+                self.query = MasterSearch::Ready(0);
+            }
             self.init = Init::AfterLinkUp(now);
         } else if matches!(self.init, Init::Cold)
             || matches!(self.init, Init::AfterLinkUp(since) if now.wrapping_sub(since) >= INIT_FOLLOWUP_SECONDS)
         {
             self.init = Init::Pending;
         }
+        if !self.up && self.sampled_up {
+            self.query = MasterSearch::Idle;
+        } else if let MasterSearch::Waiting { since, delay, next } = self.query
+            && now.wrapping_sub(since) >= u32::from(delay)
+        {
+            self.query = MasterSearch::Ready(next);
+        }
         self.sampled_up = self.up;
     }
 
+    pub(super) fn master_present(&mut self, subnet: u8, loops: &[u8], moved: bool) {
+        if message::has_master_map(subnet, loops) {
+            self.query = MasterSearch::Mapped;
+        } else if moved
+            || matches!(self.query, MasterSearch::Mapped)
+                && (1..=message::MASTER_LOOP_SLOTS).contains(&loops.len())
+        {
+            // A new source or an explicit replacement list can invalidate the old map.
+            // An empty or overlong list from the same source does not replace it.
+            self.query = MasterSearch::Ready(0);
+        }
+    }
+
     pub fn pending(&self) -> Option<LineProbe> {
-        if self.query {
+        if matches!(self.query, MasterSearch::Ready(_)) {
             Some(LineProbe::MasterQuery)
         } else if matches!(self.init, Init::Pending) {
             Some(LineProbe::NetworkInit)
@@ -117,7 +154,7 @@ impl NormalLine {
     }
 
     /// Arbitration can return this probe to the queue; retire it only on a terminal result.
-    pub fn finished(&mut self, probe: LineProbe) {
+    pub fn finished(&mut self, probe: LineProbe, outcome: Outcome, now: u32) {
         if matches!(probe, LineProbe::Identity { subnet, node } if subnet == self.identity_subnet && node == self.identity_node)
         {
             self.identity_node = 0;
@@ -127,7 +164,23 @@ impl NormalLine {
             return; // A peer or a newer link-up already changed the pending action.
         }
         match probe {
-            LineProbe::MasterQuery => self.query = false,
+            LineProbe::MasterQuery => {
+                if let MasterSearch::Ready(attempt) = self.query {
+                    self.query = if attempt < MASTER_RETRIES {
+                        MasterSearch::Waiting {
+                            since: now,
+                            delay: if matches!(outcome, Outcome::Ack | Outcome::NoAck) {
+                                MASTER_REPLY_SECONDS
+                            } else {
+                                1 << attempt
+                            },
+                            next: attempt + 1,
+                        }
+                    } else {
+                        MasterSearch::Idle
+                    };
+                }
+            }
             LineProbe::NetworkInit => self.init = Init::Done,
             LineProbe::Identity { .. } => {}
         }

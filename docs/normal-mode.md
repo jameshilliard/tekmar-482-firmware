@@ -66,7 +66,7 @@ even with serial reporting disabled. The stock application service
 - At startup an unseen, quiet port gets one empty class-1 NetworkInitRequest
   (`3DF`). The stock startup table at `0xc458` zeroes both the seen flag
   and its deadline; `0xb410` treats that deadline as expired.
-- On a sampled transition to link-up, send one empty class-1 MasterQuery
+- On a sampled transition to link-up, send an empty class-1 MasterQuery
   (`3F7`). Start a new 30-second window. Unless a peer sends `3DF` on
   **that port**, send `3DF` once at the end of the window. MasterPresent
   (`3FF`) supplies the routing subnet **in its header**, even if its
@@ -76,6 +76,17 @@ even with serial reporting disabled. The stock application service
   A gateway's unacknowledged echo is not a peer. A link fault followed by
   recovery can start a new cycle; elapsed silence alone cannot. Neither
   a probe nor an ACK creates an inventory entry.
+
+Custom Normal mode starts automatic discovery and background reads one line
+at a time so concurrent sends do not compete for bit timing. A queued probe
+does not reserve other lines. A usable map already received satisfies the
+query without a send. For a missing master map it allows two retries:
+an incomplete transmission backs off one or two seconds; after a complete
+query (with or without link ACK) it allows 30 seconds for a usable map.
+Only a peer reply on that line listing its nonzero source subnet satisfies
+the search. A header-only reply still establishes the master's address.
+The search stops on success or exhaustion; there is no periodic topology
+poll on standalone or quiet lines. NetworkInit keeps its independent timer.
 
 Host setting operations and broadcasts take precedence over a discovery
 frame that has not started. Switching to Raw cancels pending probes;

@@ -1,7 +1,6 @@
 //! Evidence for a secondary receive path, never an instruction to transmit on it.
-use crate::tn4::{NODE_MASK, PORT_COUNT};
+use crate::tn4::{NODE_MASK, PORT_COUNT, message::MASTER_LOOP_SLOTS as LOOP_SLOTS};
 
-const LOOP_SLOTS: usize = 8;
 const ALIAS_GROUPS: usize = 48;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -96,7 +95,7 @@ impl Routes {
             m.loops.fill(0);
         }
         m.source = Some(subnet);
-        if data.is_empty() {
+        if data.is_empty() || data.len() > LOOP_SLOTS {
             return changed;
         }
         let mut loops = [0; LOOP_SLOTS];

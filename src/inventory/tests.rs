@@ -200,12 +200,12 @@ fn normal_identity_is_a_single_read_only_query_on_the_selected_line() {
         query.frame(1),
         Request::new(1, &[0x6d, 0x70, 0, 7, 0, 0, 0x42, 0, 0, 0, 0x40])
     );
-    inv.line(1).finished(query);
+    inv.line(1).finished(query, Outcome::Ack, 1);
     assert_eq!(inv.line(1).pending(), None);
 }
 
 #[test]
-fn line_discovery_is_per_port_one_shot_and_not_device_presence() {
+fn line_discovery_is_per_port_and_not_device_presence() {
     use crate::tn4::tx::Outcome;
     use LineProbe::{MasterQuery, NetworkInit};
     let mut inv = Inventory::new();
@@ -217,7 +217,7 @@ fn line_discovery_is_per_port_one_shot_and_not_device_presence() {
             NetworkInit.frame(p as u8),
             Request::new(p as u8, &[0x7d, 0xf0, 0, 0])
         );
-        inv.line(p).finished(NetworkInit);
+        inv.line(p).finished(NetworkInit, Outcome::NoAck, start);
         inv.line(p).sent(Outcome::NoAck);
     }
     let up = start + 1;
@@ -231,11 +231,13 @@ fn line_discovery_is_per_port_one_shot_and_not_device_presence() {
                 MasterQuery.frame(p as u8),
                 Request::new(p as u8, &[0x7f, 0x70, 0, 0])
             );
-            inv.line(p).finished(MasterQuery);
+            inv.line(p).finished(MasterQuery, Outcome::Ack, up);
             inv.line(p).sent(Outcome::Ack);
         }
     }
-    observe(&mut inv, 0, 3, 0, 0x3ff, &[1], up);
+    for p in [0, 1] {
+        observe(&mut inv, p, 3, 0, 0x3ff, &[3], up);
+    }
     observe(&mut inv, 1, 3, 0, 0x3df, &[], up);
     inv.tick(up.wrapping_add(29));
     assert!((0..PORTS).all(|p| inv.line(p).pending().is_none()));
@@ -280,9 +282,9 @@ fn discovery_rearms_only_after_a_sampled_loss_and_recovery() {
     link.tick(1);
     assert_eq!(link.pending(), Some(MasterQuery));
     link.tick(40); // a held-off master query stays first
-    link.finished(MasterQuery);
+    link.finished(MasterQuery, Outcome::Ack, 40);
     assert_eq!(link.pending(), Some(NetworkInit));
-    link.finished(NetworkInit);
+    link.finished(NetworkInit, Outcome::Ack, 40);
     for result in [
         Outcome::NoAck,
         Outcome::ArbitrationLost,
@@ -299,7 +301,7 @@ fn discovery_rearms_only_after_a_sampled_loss_and_recovery() {
     link.peer(0x3ff);
     link.tick(43);
     assert_eq!(link.pending(), Some(MasterQuery));
-    link.finished(MasterQuery);
+    link.finished(MasterQuery, Outcome::Ack, 43);
     for _ in 0..9 {
         link.frame_error();
     }
@@ -314,10 +316,65 @@ fn discovery_rearms_only_after_a_sampled_loss_and_recovery() {
     link.sent(Outcome::Ack);
     link.tick(47);
     assert_eq!(link.pending(), Some(MasterQuery));
-    link.finished(MasterQuery);
+    link.finished(MasterQuery, Outcome::Ack, 47);
     link.sent(Outcome::EchoMismatch);
     link.peer(0x3ff); // recovered before the service sampled down
     link.tick(48);
+    assert_eq!(link.pending(), None);
+}
+
+#[test]
+fn master_acquisition_retries_truncated_and_unanswered_queries_until_a_usable_map() {
+    use LineProbe::MasterQuery;
+    let mut inv = Inventory::new();
+    let t = u32::MAX - 4;
+    observe(&mut inv, 1, 3, 1, 0x36f, &[0; 8], t);
+    inv.tick(t);
+    assert_eq!(inv.line(1).pending(), Some(MasterQuery));
+    inv.line(1).finished(MasterQuery, Outcome::Late, t);
+    inv.tick(t);
+    assert_eq!(inv.line(1).pending(), None);
+    inv.tick(t + 1);
+    assert_eq!(inv.line(1).pending(), Some(MasterQuery));
+    inv.line(1).finished(MasterQuery, Outcome::Ack, t + 1);
+    for payload in [&[][..], &[4], &[3; 9]] {
+        observe(&mut inv, 1, 3, 31, 0x3ff, payload, t + 2);
+    }
+    observe(&mut inv, 1, 3, 31, 0x3df, &[], t + 2);
+    inv.tick(t.wrapping_add(30));
+    assert_eq!(inv.line(1).pending(), None);
+    inv.tick(t.wrapping_add(31));
+    assert_eq!(inv.line(1).pending(), Some(MasterQuery));
+    observe(&mut inv, 1, 3, 31, 0x3ff, &[4, 3], 28);
+    inv.line(1).finished(MasterQuery, Outcome::NoAck, 28); // late TX completion
+    inv.tick(1000);
+    assert_eq!(inv.line(1).pending(), None);
+    for payload in [&[][..], &[3; 9]] {
+        observe(&mut inv, 1, 3, 31, 0x3ff, payload, 1000);
+        assert_eq!(inv.line(1).pending(), None);
+    }
+    observe(&mut inv, 1, 3, 31, 0x3ff, &[4], 1000); // valid length, old route absent
+    assert_eq!(inv.line(1).pending(), Some(MasterQuery));
+    observe(&mut inv, 1, 3, 31, 0x3ff, &[4, 3], 1000);
+    observe(&mut inv, 1, 4, 31, 0x3ff, &[], 1001); // new source, no map yet
+    assert_eq!(inv.line(1).pending(), Some(MasterQuery));
+}
+
+#[test]
+fn a_masterless_line_does_not_poll_forever_or_suppress_network_init() {
+    use LineProbe::{MasterQuery, NetworkInit};
+    let mut link = NormalLine::COLD;
+    link.peer(message::SETPOINT_STATUS);
+    for time in [1, 31, 61] {
+        link.tick(time);
+        assert_eq!(link.pending(), Some(MasterQuery));
+        link.finished(MasterQuery, Outcome::NoAck, time);
+        if time == 31 {
+            assert_eq!(link.pending(), Some(NetworkInit));
+            link.finished(NetworkInit, Outcome::Ack, time);
+        }
+    }
+    link.tick(1000);
     assert_eq!(link.pending(), None);
 }
 

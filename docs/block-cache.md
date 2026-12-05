@@ -42,6 +42,12 @@ MasterPresent cannot establish a map. At most 48 endpoint groups can have
 confirmed alternate paths; other paths remain separate. Zero or ambiguous
 addresses, matching models alone, and different loop subnets do not merge.
 
+If a master map arrives after identity or settings reports, Normal rechecks
+the stored identities during idle capture passes. Peers need not repeat their
+identity for their routes to merge, even if the table has already filled.
+An unchanged map does not restart the check. See [line discovery](normal-mode.md#bus-compatibility)
+for how a missed or unanswered master query is retried.
+
 After confirmation, the first copy from either port updates the same row
 under its direct port. An identical repeat generates no delta. The tN4 trace
 and traffic counters still use the actual physical port. A merge retains
