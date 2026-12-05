@@ -76,8 +76,9 @@ a resync notice replaces lost changes; the gateway never waits for a client.
 There are 512 entries sharing 1,856 payload bytes. Masks and keys do not
 consume payload bytes. An empty-mask report can occupy a slot with no payload.
 Long and short reports share the same space; there is no separate long-row
-limit. A full table or payload pool preserves unrelated entries; it does not
-silently evict other devices. An unstoreable replacement is removed rather
+limit. A full table or payload pool first reclaims non-identity rows belonging
+to the longest-quiet eligible device. See [device presence](presence.md).
+When all devices are recent, no unrelated row is evicted. An unstoreable replacement is removed rather
 than served stale. Ambiguous layouts, missing selectors and capacity misses
 increment `missed_reports`. A reported address move or detected identity or
 master-subnet change retires affected slots. A real bridge-mode change clears

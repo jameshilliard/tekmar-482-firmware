@@ -170,6 +170,7 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
     jump_at = None
     discovery_end = None
     retry_isp_at = None
+    retry_mode_at = None
     edges = deque()
     panel_edges = deque()
     inventory_at = None
@@ -508,6 +509,7 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
     cpu.mmio_map(0x3FFFC000, 0x1000, lambda u, o, s, d: gpio[o], None, gpio_write, None)
 
     def timer_read(uc, off, size, t):
+        nonlocal retry_mode_at
         nonlocal trace_check_at, connect_at, client_tick, client_done, base_finish_at
         nonlocal clock, inventory_at, next_byte, queued_send_at, phase, jump_at, uptime_offset, discovery_end, retry_isp_at, backoff_after
         nonlocal miss_injected
@@ -553,6 +555,9 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
                     phase = "leave-base"
                     extension(2, bytes(2), True)
                     at_line_rate()
+                if retry_mode_at is not None and clock >= retry_mode_at:
+                    retry_mode_at = None
+                    extension(2, b"\x01\x01", True)
                 if retry_isp_at is not None and clock >= retry_isp_at:
                     retry_isp_at = None
                     if phase == "isp-after-flag":
@@ -761,6 +766,7 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
             telemetry_capture()
 
     def reply(kind, data):
+        nonlocal retry_mode_at
         nonlocal boot_reporting_check
         nonlocal uart_rx_fault, boot_port_checked
         nonlocal trace_resume, trace_check_at
@@ -833,6 +839,19 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
                     extension(0x17, b"\0", True)
                 else:
                     assert phase == "cache-unsubscribe" and data[0] == 3 and body == b"\0"
+                    phase = "presence-directory"
+                    extension(0x18)
+            elif method == 0x544bf018:
+                assert data[0] == 4
+                if phase == "presence-directory":
+                    tag, capacity, used, gen, uptime, missed, evictions, rows, subscribed = struct.unpack("<BBBQIQQQB",data[5:])
+                    assert tag == 0 and 0 < used <= capacity and gen and not any((missed,evictions,rows,subscribed))
+                    phase = "presence-row"
+                    extension(0x18,b"\1\0")
+                else:
+                    assert phase == "presence-row" and data[5:7] == b"\1\0"
+                    port, subnet, node, mask, last = struct.unpack("<BBBBI",data[7:])
+                    assert node and mask & (1 << port)
                     phase = "normal-block"
                     peers.update((3,4))
                     extension(11, b"\x08", True)
@@ -1374,6 +1393,11 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
                 external[2] = True
                 level(2, True, clock)
                 expected_flags.add((2, clock + 6 * 2500))
+            elif method == 0x544BF006 and phase == "capture" and data[5:] == bytes.fromhex("02f04b54 01"):
+                # A real, read-only discovery may already own a line. Do not
+                # interrupt the transmission to satisfy an idempotent mode switch.
+                assert retry_mode_at is None and not raw_mode
+                retry_mode_at = clock + 250_000
             elif method == 0x544BF006 and data[5:] == bytes.fromhex("05f04b54 01"):
                 assert phase in ("isp-during-flag", "enter-update") and retry_isp_at is None
                 if phase == "isp-during-flag":
@@ -1637,7 +1661,7 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
                         if packet == (6, bytes.fromhex("0302f04b540101")):
                             raw_mode = decoder.literal_header = True
                     elif confirming_boot:
-                        assert packet == (6, bytes.fromhex("0401f04b54070005bffe03"))
+                        assert packet == (6, bytes.fromhex("0401f04b54070005bffe07"))
                         confirming_boot = False
                         incoming.extend(queued)
                     else:
@@ -1670,14 +1694,14 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
         return
     if baud_trial:
         version = bytes.fromhex("048f0100000300")
-        caps = bytes.fromhex("0401f04b54070005bffe03")
+        caps = bytes.fromhex("0401f04b54070005bffe07")
         mask = bytes.fromhex("040bf04b5401") + bytes(40)
         responses = [(rate, data) for rate, kind, data in baud_packets if kind == 6 and data[0] != 2]
         trace_set = bytes.fromhex("030bf04b5401")
         assert responses == [(313, version), (313, version), (313, trace_set), (16, version),
                              (16, caps), (312, trace_set), (312, mask),
                              (312, bytes.fromhex("0302f04b540101")),
-                             (16, bytes.fromhex("0401f04b54070105bffe03"))], responses
+                             (16, bytes.fromhex("0401f04b54070105bffe07"))], responses
         assert (16, 1, bytes.fromhex("030502")) in baud_packets
         assert [rate for rate, kind, data in baud_packets if kind == 0xd0 and data[6:-1] == BODY
                 ] == [313, 313, 16], baud_packets
@@ -1698,7 +1722,7 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
                      line_sends, expected_rx_acks - received_rx_acks, list(wire_log))
     assert actual[:4] == [
         (6, bytes.fromhex(x))
-        for x in ("048f0100000300", "0400000000", "0401f04b54070005bffe03")
+        for x in ("048f0100000300", "0400000000", "0401f04b54070005bffe07")
     ] + [
         (
             6,

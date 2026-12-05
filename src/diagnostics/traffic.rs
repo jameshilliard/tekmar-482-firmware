@@ -4,7 +4,7 @@ use crate::tn4::{self, HEADER_BYTES, LAST_PORT, NODE_MASK, PORT_COUNT, message, 
 use crate::trpc::{BridgeError, Call, Reply};
 
 const CAPACITY: usize = 256;
-const BUCKETS: usize = 256;
+const _: () = assert!(CAPACITY == u8::MAX as usize + 1);
 const COUNT_BYTES: usize = 4 * size_of::<u64>();
 type Path = [u8; 3];
 
@@ -48,11 +48,10 @@ struct Port {
 
 pub struct Traffic {
     ports: [Port; PORT_COUNT],
-    // Separate arrays avoid padding every three-byte path to align its u64 counters.
-    paths: [Path; CAPACITY],
-    next: [u16; CAPACITY], // One-based index; zero ends the bucket chain.
+    // No deletions: compact open addressing and a stable enumeration order.
+    paths: [[u8; 2]; CAPACITY],
+    order: [u8; CAPACITY],
     counts: [Counts; CAPACITY],
-    heads: [u16; BUCKETS],
     used: u16,
 }
 
@@ -64,42 +63,42 @@ impl Traffic {
             rx_untracked: 0,
             tx_unattributed: 0,
         }; PORT_COUNT],
-        paths: [[0; 3]; CAPACITY],
-        next: [0; CAPACITY],
+        paths: [[0; 2]; CAPACITY],
+        order: [0; CAPACITY],
         counts: [Counts::ZERO; CAPACITY],
-        heads: [0; BUCKETS],
         used: 0,
     };
 
     fn bucket([port, subnet, node]: Path) -> usize {
         usize::from(port.wrapping_mul(97) ^ subnet.rotate_left(3) ^ node.wrapping_mul(17))
     }
-    fn index(&self, path: Path) -> Option<usize> {
-        let mut link = *self.heads.get(Self::bucket(path))?;
-        while link != 0 {
-            let i = usize::from(link - 1);
-            if self.paths.get(i)? == &path {
+    fn key([p, s, n]: Path) -> [u8; 2] {
+        [(p + 1) << 5 | n, s]
+    }
+    fn locate(&self, path: Path) -> Option<usize> {
+        let mut i = Self::bucket(path);
+        let key = Self::key(path);
+        for _ in 0..CAPACITY {
+            let old = self.paths.get(i)?;
+            if old[0] == 0 || *old == key {
                 return Some(i);
             }
-            link = *self.next.get(i)?;
+            i = (i + 1) % CAPACITY;
         }
         None
     }
+    fn index(&self, path: Path) -> Option<usize> {
+        self.locate(path)
+            .filter(|&i| self.paths.get(i) == Some(&Self::key(path)))
+    }
     fn entry(&mut self, path: Path) -> Option<&mut Counts> {
-        let i = if let Some(i) = self.index(path) {
-            i
-        } else {
-            let i = usize::from(self.used);
-            if i >= CAPACITY {
-                return None;
-            }
-            let head = self.heads.get_mut(Self::bucket(path))?;
-            *self.paths.get_mut(i)? = path;
-            *self.next.get_mut(i)? = *head;
+        let i = self.locate(path)?;
+        let slot = self.paths.get_mut(i)?;
+        if slot[0] == 0 {
+            *self.order.get_mut(usize::from(self.used))? = i as u8;
+            *slot = Self::key(path);
             self.used += 1;
-            *head = self.used;
-            i
-        };
+        }
         self.counts.get_mut(i)
     }
     pub fn received(&mut self, port: usize, body: &[u8]) {
@@ -161,11 +160,20 @@ impl Traffic {
                 if index >= self.used {
                     return call.error(BridgeError::InvalidRequest);
                 }
-                let i = usize::from(index);
-                let (Some(path), Some(counts)) = (self.paths.get(i), self.counts.get(i)) else {
+                let Some(&i) = self.order.get(usize::from(index)) else {
                     return call.error(BridgeError::InvalidRequest);
                 };
-                call.ok(&pack::<37>(&[call.body, path, &counts.wire()]))
+                let i = usize::from(i);
+                let (Some(&[route, subnet]), Some(counts)) =
+                    (self.paths.get(i), self.counts.get(i))
+                else {
+                    return call.error(BridgeError::InvalidRequest);
+                };
+                call.ok(&pack::<37>(&[
+                    call.body,
+                    &[(route >> 5).saturating_sub(1), subnet, route & NODE_MASK],
+                    &counts.wire(),
+                ]))
             }
             &[port @ 0..=LAST_PORT, subnet, node @ 0..=NODE_MASK] => {
                 let counts = self

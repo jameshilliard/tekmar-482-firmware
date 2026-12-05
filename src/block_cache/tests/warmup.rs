@@ -30,7 +30,16 @@ fn incomplete_wire_attempts_back_off_but_complete_silence_does_not_retransmit() 
             assert!(offer(c, 0, 3299).is_none());
             assert_eq!(offer(c, 0, 3300), Some(req));
             c.warm_finished(0, 3300, Some(terminal));
-            assert!(offer(c, 0, 4400).is_none());
+            if terminal == Outcome::Late {
+                // None of the bitmap attempts completed: only the known sender
+                // still has its directed discovery pending.
+                let directed = offer(c, 0, 4400).unwrap();
+                assert_eq!(&directed[..7], &[0, 0, 1, 0, 0, 0, 64]);
+                c.warm_finished(0, 4400, Some(Outcome::Ack));
+                assert!(offer(c, 0, 5500).is_none());
+            } else {
+                assert!(offer(c, 0, 4400).is_none());
+            }
             assert!(!c.warm_due(0, 30_000));
         });
     }
@@ -172,7 +181,11 @@ fn an_unsent_offer_is_reoffered_until_satisfied_or_retired() {
                     ms + 21,
                     false,
                 );
-                for later in 1..800 {
+                let now = ms + 1000;
+                let id = offer(c, 0, now).unwrap();
+                assert_eq!(&id[..7], &[0, 0, 1, 16, 0, 0, 0]); // New address only.
+                c.warm_finished(0, now, Some(Outcome::Ack));
+                for later in 2..800 {
                     assert!(offer(c, 0, ms + 1000 * later).is_none());
                 }
                 return;

@@ -303,6 +303,7 @@ pub(crate) async fn run(resources: BootResources) -> ! {
         timing.begin_pass(us);
         let time = uptime.sample(us);
         let seconds = time.seconds;
+        cache.presence_time(seconds);
         let now = TIMERS.map(|t| read(t + TC));
         bus.poll(now, |p, frame| {
             if let Some(slot) = received.get_mut(p) {
@@ -974,11 +975,13 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                                     | method::NORMAL_SERVICE_FRAME
                                     | method::NORMAL_DISCOVER
                                     | method::NORMAL_STATUS_READ
-                                    | method::NORMAL_BLOCK_CACHE,
+                                    | method::NORMAL_BLOCK_CACHE
+                                    | method::NORMAL_PRESENCE,
                                     _,
                                     _,
                                 ) if raw => call.error(BridgeError::WrongMode),
                                 (method::NORMAL_BLOCK_CACHE, _, _) => cache.handle(&call),
+                                (method::NORMAL_PRESENCE, _, _) => cache.presence_request(&call),
                                 (
                                     method::NORMAL_BLOCK_READ
                                     | method::NORMAL_STATUS_READ
@@ -1154,6 +1157,14 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             }
         }
         let raw = mode.raw();
+        if !raw
+            && !reboot
+            && out.can_report()
+            && let Some(reply) = cache.presence_report()
+            && !out.enqueue(Kind::Control, tpck::TRPC, reply.payload())
+        {
+            cache.presence_lost();
+        }
         if !raw && !reboot && cache.state.subscribed && cache.state.reset_notice && out.can_report()
         {
             cache.state.reset_notice =

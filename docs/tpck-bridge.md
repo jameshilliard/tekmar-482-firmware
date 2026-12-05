@@ -91,6 +91,7 @@ the request body is empty. All integers are little endian.
 | 544BF015 NormalStageCommand | Update, Report | Attempt an explicitly targeted native staged demand, purge or output override on one physical port. Normal only. |
 | 544BF016 NormalServiceFrame | Update, Report | Attempt one known calibration, mixing or network-test frame with an explicit native header. Normal only. |
 | 544BF017 NormalBlockCache | Request, Update, Report | [Read cached blocks, subscribe to changes and inspect read-discovered differences](block-cache.md). No field-bus operation. |
+| 544BF018 NormalPresence | Request, Update, Report | [Read last-heard addresses, confirmed routes, and cache pressure](presence.md). No field-bus operation. |
 
 ### Firmware identity
 

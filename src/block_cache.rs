@@ -1,6 +1,7 @@
 //! Volatile Normal-mode block evidence. Only peer reports establish values.
 use crate::tn4::{self, NODE_MASK, PORT_COUNT, block, message};
 use crate::trpc::{BridgeError, Call, Reply, method, service};
+mod presence;
 mod routes;
 mod storage;
 mod warm;
@@ -113,6 +114,7 @@ struct Evidence {
 }
 
 pub struct State {
+    presence: presence::Directory,
     walks: [warm::Walk; PORT_COUNT],
     reads: [Read; PORT_COUNT],
     history: [Evidence; HISTORY],
@@ -128,6 +130,7 @@ pub struct State {
 
 impl State {
     pub const EMPTY: Self = Self {
+        presence: presence::Directory::EMPTY,
         walks: [warm::Walk::EMPTY; PORT_COUNT],
         reads: [Read {
             nodes: 0,
@@ -229,6 +232,7 @@ impl Cache<'_> {
             }
         }
         self.retired(removed);
+        self.state.presence.forget(self.routes, port, address);
         self.routes.forget(port, address);
         if let Some(read) = self.state.reads.get_mut(usize::from(port)) {
             read.nodes = 0;
@@ -238,6 +242,7 @@ impl Cache<'_> {
     pub fn reset(&mut self) {
         self.store.clear();
         self.routes.clear();
+        self.state.presence.reset();
         self.state.used = 0;
         self.state.reads.fill(Read::default());
         self.state.walks.fill(warm::Walk::EMPTY);
@@ -281,6 +286,7 @@ impl Cache<'_> {
         if !self.routes.confirm(home, via) {
             return;
         }
+        self.state.presence.merge(home, via);
         let mut removed = 0;
         for i in 0..SLOTS {
             let k = self.store.keys[i];
@@ -355,6 +361,9 @@ impl Cache<'_> {
     /// Record a completed local request/update, or a validated peer frame. No I/O.
     #[inline(never)]
     pub fn observe(&mut self, port: usize, frame: &[u8], ms: u32, local: bool) -> Option<usize> {
+        if port >= PORT_COUNT {
+            return None;
+        }
         let (bytes, data) = frame.split_first_chunk::<4>()?;
         let header = u32::from_be_bytes(*bytes);
         if data.len() != (header as usize & usize::from(tn4::PAYLOAD_MASK)) {
@@ -363,7 +372,7 @@ impl Cache<'_> {
         let subnet = (header >> tn4::SUBNET_SHIFT) as u8;
         let node = (header >> tn4::NODE_SHIFT) as u8 & NODE_MASK;
         let method = (header >> tn4::MESSAGE_SHIFT) & tn4::MESSAGE_MASK;
-        let read = self.state.reads.get_mut(port)?;
+        let path = Endpoint::at(port as u8, subnet, node);
         if !local {
             let walk = self.state.walks.get_mut(port)?;
             walk.peer_at = ms;
@@ -376,6 +385,15 @@ impl Cache<'_> {
                 walk.fallback(subnet);
             }
         }
+        if !local
+            && !matches!(
+                method,
+                message::MASTER_PRESENT | message::TAKING_ADDRESS | message::BLOCK_REPORT
+            )
+        {
+            self.heard(path, false);
+        }
+        let read = self.state.reads.get_mut(port)?;
         match (method, data) {
             (message::BLOCK_REQUEST, [lo, hi, dest, a, b, c, d, arg @ ..]) => {
                 read.nodes = 0;
@@ -416,6 +434,7 @@ impl Cache<'_> {
             (message::TAKING_ADDRESS, [old_subnet, old_node, ..]) if !local => {
                 self.forget(port as u8, Some((*old_subnet, *old_node & NODE_MASK)));
                 self.forget(port as u8, Some((subnet, node)));
+                self.heard(path, false);
             }
             (message::MASTER_PRESENT, _) if !local => {
                 let first = self.routes.direct(port).is_none();
@@ -435,6 +454,7 @@ impl Cache<'_> {
                 while let Some(home) = self.routes.invalid_home() {
                     self.forget(home.port(), Some((home.subnet, home.node())));
                 }
+                self.heard(path, false);
             }
             (message::BLOCK_REPORT, [lo, hi, mask, body @ ..]) if !local => {
                 let block = u16::from_le_bytes([*lo, *hi]);
@@ -443,6 +463,7 @@ impl Cache<'_> {
                 {
                     self.gap(port);
                     self.state.missed = self.state.missed.saturating_add(1);
+                    self.heard(path, false);
                     return None;
                 }
                 let key = Key {
@@ -478,14 +499,16 @@ impl Cache<'_> {
                 }
                 // A gap on either confirmed path makes the shared baseline suspect.
                 let canonical = self.routes.resolve(path);
+                let valid_id =
+                    id && mask & 0x1f == 0x1f && body.get(3..5).is_some_and(|j| j != [0, 0]);
+                self.heard(path, valid_id);
                 self.state.clean_ports |= self.routes.ports(canonical);
                 let key = key.at(canonical);
                 let new_instances = self.newly_available(key, *mask, body);
                 let saved = self.save(key, *mask, body, asked, ms, path);
-                if let Some(i) = saved
-                    && id
+                if valid_id
                     && node != 0
-                    && mask & 0x1f == 0x1f
+                    && let Some(i) = saved.or_else(|| self.rewarm_slot(key))
                 {
                     self.schedule_identity(i, canonical);
                 } else if saved.is_some()
@@ -498,6 +521,10 @@ impl Cache<'_> {
                     walk.observed(key, ms);
                 }
                 return saved;
+            }
+            (message::TAKING_ADDRESS | message::BLOCK_REPORT, _) if !local => {
+                // An unusable application payload does not invalidate its link source.
+                self.heard(path, false);
             }
             _ => {}
         }
@@ -514,7 +541,11 @@ impl Cache<'_> {
         ms: u32,
         source: Endpoint,
     ) -> Option<usize> {
-        let Some(i) = self.store.locate(key) else {
+        let Some(i) = self.store.locate(key).or_else(|| {
+            self.reclaim_quiet(key.endpoint(), false)
+                .then(|| self.store.locate(key))
+                .flatten()
+        }) else {
             self.state.missed = self.state.missed.saturating_add(1);
             return None;
         };
@@ -524,6 +555,7 @@ impl Cache<'_> {
             let (old_mask, old_data, trusted) = self.store.value(i)?;
             if old_mask == mask && old_data == data {
                 self.store.trust(i, true);
+                self.has_value(key, !data.is_empty());
                 return None;
             }
             if trusted && asked && mask == old_mask {
@@ -539,7 +571,10 @@ impl Cache<'_> {
                 }
             }
         }
-        if self.store.put(i, key, mask, data).is_none() {
+        while self.store.put(i, key, mask, data).is_none() {
+            if self.reclaim_quiet(key.endpoint(), true) {
+                continue;
+            }
             if exists {
                 self.store.retire(i);
                 self.retired(1);
@@ -550,6 +585,7 @@ impl Cache<'_> {
         if !exists {
             self.state.used += 1;
         }
+        self.has_value(key, !data.is_empty());
         self.changed();
         if let Some(e) = evidence {
             *self.state.history.get_mut(self.state.next)? = e;
@@ -794,5 +830,6 @@ mod tests {
     }
 
     mod packed;
+    mod presence;
     mod warmup;
 }

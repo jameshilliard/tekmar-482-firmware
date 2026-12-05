@@ -41,6 +41,7 @@ const FEATURE_LINK_TIMING: u16 = 1 << 14;
 const FEATURE_NORMAL_STAGE_COMMAND: u16 = 1 << 15;
 const FEATURE_NORMAL_SERVICE_FRAME: u32 = 1 << 16;
 const FEATURE_BLOCK_CACHE: u32 = 1 << 17;
+const FEATURE_PRESENCE: u32 = 1 << 18;
 const HEADER_BYTES: usize = 1 + size_of::<u32>();
 const IMAGE_MAGIC: &[u8; 8] = b"TEKMARFW";
 const GIT_REVISION_BYTES: usize = 40;
@@ -218,7 +219,8 @@ impl<'a> Call<'a> {
                         | FEATURE_LINK_TIMING
                         | FEATURE_NORMAL_STAGE_COMMAND)
                         .to_le_bytes()[1],
-                    (FEATURE_NORMAL_SERVICE_FRAME | FEATURE_BLOCK_CACHE).to_le_bytes()[2],
+                    (FEATURE_NORMAL_SERVICE_FRAME | FEATURE_BLOCK_CACHE | FEATURE_PRESENCE)
+                        .to_le_bytes()[2],
                 ],
             ),
             (REQUEST, FIRMWARE_BUILD) if self.body.is_empty() => {

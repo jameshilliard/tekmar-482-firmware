@@ -200,6 +200,7 @@ impl Cache<'_> {
                 || w.master.is_some()
                 || w.zero_pending
                 || w.loops != 0
+                || self.state.presence.probe_due(port)
                 || w.pending.is_some())
                 && ms.wrapping_sub(w.last) >= u32::from(w.delay)
                 && ms.wrapping_sub(w.peer_at) >= PEER_FIRST_MS
@@ -246,6 +247,9 @@ impl Cache<'_> {
                 .copied()
         }) {
             return Some(Key::identity(Endpoint::at(port, subnet, 0)));
+        }
+        if let Some(path) = self.state.presence.next_probe(port) {
+            return Some(Key::identity(path));
         }
         if w.left == 0 {
             return None;
@@ -301,8 +305,14 @@ impl Cache<'_> {
                 return;
             }
             w.retries = 0;
+            if key.node() == 0 && matches!(outcome, Some(Outcome::Ack | Outcome::NoAck)) {
+                self.state.presence.surveyed(port as u8, key.subnet);
+            }
             if key.node() != 0 {
-                w.ordinal += 1;
+                // A directed identity read is independent of the catalog cursor.
+                if key != Key::identity(key.endpoint()) {
+                    w.ordinal += 1;
+                }
             } else if key.subnet == 0 {
                 w.zero_pending = false;
             } else if w.master == Some(key.subnet) {

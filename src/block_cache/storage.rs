@@ -61,6 +61,9 @@ impl Store<'_> {
     pub(super) fn payload_used(&self) -> u16 {
         self.layout.ends[GROUPS - 1]
     }
+    pub(super) fn has_payload(&self, i: usize) -> bool {
+        self.layout.flags.get(i).is_some_and(|f| f & LENGTH != 0)
+    }
     pub(super) fn locate(&self, key: Key) -> Option<usize> {
         let mut at = key.hash();
         let mut vacant = None;
