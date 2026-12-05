@@ -607,6 +607,9 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                     && sending[p].is_none()
                     && !response[p].busy()
                     && cache.warm_due(p, time.millis)
+                    && may_start
+                    && bus.rx[p].idle()
+                    && !sending.iter().flatten().any(Attempt::started)
                     && let Some(req) = cache.next_warm(p, time.millis)
                 {
                     sending[p] =
@@ -614,7 +617,7 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                     if sending[p].is_some() {
                         owner[p] = NormalTx::CacheRead;
                     } else {
-                        cache.warm_sent(p, time.millis);
+                        cache.warm_finished(p, time.millis, None);
                     }
                 }
             }
@@ -651,12 +654,17 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                     bus.rx[p].verify_response_drive();
                 }
             }
+            // Background work on independent lines need not compete for the
+            // bit timers. A queued read never blocks a ready line or foreground TX.
+            if matches!(owner[p], NormalTx::CacheRead)
+                && sending[p].as_ref().is_some_and(|a| !a.started())
+            {
+                may_start &= cache.warm_quiet(p, time.millis)
+                    && !sending.iter().flatten().any(Attempt::started);
+            }
             if let Some(attempt) = sending[p].as_mut() {
                 if !response[p].busy() && attempt.completion().is_none() {
                     let queued = !attempt.started();
-                    if queued && matches!(owner[p], NormalTx::CacheRead) {
-                        may_start &= cache.warm_quiet(p, time.millis);
-                    }
                     poll_attempt(attempt, p, may_start, time.millis, &mut timing);
                     if queued && attempt.started() {
                         if read_mask & (1 << p) != 0 && !matches!(owner[p], NormalTx::HostOperation)
@@ -717,7 +725,7 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                     match core::mem::replace(&mut owner[p], NormalTx::Idle) {
                         NormalTx::Setting => inventory.command_sent(p, result),
                         NormalTx::Probe(probe) => inventory.probe_sent(probe, time.millis),
-                        NormalTx::CacheRead => cache.warm_sent(p, time.millis),
+                        NormalTx::CacheRead => cache.warm_finished(p, time.millis, Some(result)),
                         NormalTx::HostOperation => reads[p].sent(result, time.millis),
                         NormalTx::Discovery(probe) => inventory.line(p).finished(probe),
                         _ => {}

@@ -1,5 +1,5 @@
 use super::*;
-use crate::tn4::tx::{Mode, Sender};
+use crate::tn4::tx::{Mode, Outcome, Sender};
 
 fn id(number: u32, j: u16) -> [u8; 9] {
     let [a, b, c, _] = number.to_le_bytes();
@@ -18,6 +18,25 @@ fn offer(c: &mut Cache, p: usize, ms: u32) -> Option<[u8; 11]> {
 }
 
 #[test]
+fn incomplete_wire_attempts_back_off_but_complete_silence_does_not_retransmit() {
+    for terminal in [Outcome::Late, Outcome::NoAck, Outcome::Ack] {
+        check(|c| {
+            c.observe(0, &frame(message::MASTER_PRESENT, 31, &[]), 10, false);
+            let req = offer(c, 0, 300).unwrap();
+            c.warm_finished(0, 300, Some(Outcome::Late));
+            assert!(offer(c, 0, 1299).is_none());
+            assert_eq!(offer(c, 0, 1300), Some(req));
+            c.warm_finished(0, 1300, Some(Outcome::EchoMismatch));
+            assert!(offer(c, 0, 3299).is_none());
+            assert_eq!(offer(c, 0, 3300), Some(req));
+            c.warm_finished(0, 3300, Some(terminal));
+            assert!(offer(c, 0, 4400).is_none());
+            assert!(!c.warm_due(0, 30_000));
+        });
+    }
+}
+
+#[test]
 fn reads_missing_blocks_once_even_if_all_requests_go_unanswered() {
     check(|c| {
         let observe = |c: &mut Cache, body: &[u8]| {
@@ -30,7 +49,7 @@ fn reads_missing_blocks_once_even_if_all_requests_go_unanswered() {
         for i in 1..1600 {
             let ms = i * 1010;
             if let Some(req) = offer(c, 0, ms) {
-                c.warm_sent(0, ms);
+                c.warm_finished(0, ms, Some(Outcome::Ack));
                 assert_eq!(req[2], 1);
                 if req[0] == 0 {
                     assert_eq!(&req[3..7], &[255, 255, 255, 127]);
@@ -87,7 +106,7 @@ fn parent_masks_and_confirmed_aliases_control_indexed_reads() {
             let ms = n * 1010;
             for p in 0..2 {
                 if let Some(req) = offer(c, p, ms) {
-                    c.warm_sent(p, ms);
+                    c.warm_finished(p, ms, Some(Outcome::Ack));
                     if req[0] != 0 {
                         assert_eq!(p, 0);
                         assert_eq!(&req[3..7], &[0, 0, 0, 64]); // node 31, not a thermostat slot
@@ -110,7 +129,7 @@ fn parent_masks_and_confirmed_aliases_control_indexed_reads() {
         for n in 1..1000 {
             let ms = 2_000_000 + n * 1010;
             if let Some(req) = offer(c, 0, ms) {
-                c.warm_sent(0, ms);
+                c.warm_finished(0, ms, Some(Outcome::Ack));
                 if req[0] == 0x4d {
                     pump.push(req[7]).unwrap();
                 }
@@ -135,7 +154,7 @@ fn an_unsent_offer_is_reoffered_until_satisfied_or_retired() {
             let ms = n * 1010;
             if let Some(req) = offer(c, 0, ms) {
                 if req[0] == 0 {
-                    c.warm_sent(0, ms);
+                    c.warm_finished(0, ms, Some(Outcome::Ack));
                     continue;
                 }
                 assert!(c.warm_current(0));

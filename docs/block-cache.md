@@ -23,8 +23,11 @@ Each line has an independent cursor. Already cached instances, including
 reports heard through a confirmed alternate path, are skipped. Reads use
 class-zero arbitration and yield to stock discovery, targeted reads and
 operator work before transmission. Peer traffic has first use of the line.
-A silent candidate gets one response window, not a fabricated value or an
-endless retry. Normal then listens for changes; there is no periodic sweep.
+A completed request gets one response window, even if it had no link ACK.
+An incomplete transmission is different: a read that missed a bit deadline
+or lost its driver can be retried twice, after one and two seconds. Background
+reads do not start while another line is transmitting. Silence never creates
+a value and does not cause periodic polling.
 New identities, invalidated routes and newly advertised instance bits can
 start another pass for the affected endpoint. UART clients
 need neither start a scan nor remain connected. The read plan is generated

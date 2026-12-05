@@ -2,7 +2,7 @@
 use super::{Cache, Endpoint, Key, SLOTS};
 use crate::inventory::BACKGROUND_REPLY_WINDOW_MS;
 use crate::normal_read::{ALL_NODES, Query};
-use crate::tn4::tx::Request;
+use crate::tn4::tx::{Outcome, Request};
 #[path = "catalog.rs"]
 mod catalog;
 
@@ -12,6 +12,7 @@ const READ_SPACING_MS: u32 = 250;
 // Leave the line to peers for their immediate follow-up or reply burst.
 const PEER_FIRST_MS: u32 = 250;
 const WALK_SLICE_MS: u32 = 2;
+const MAX_LINK_RETRIES: u8 = 2;
 
 #[derive(Clone, Copy)]
 enum Rule {
@@ -79,6 +80,7 @@ pub(super) struct Walk {
     zero_pending: bool,
     pending: Option<Key>, // node zero denotes an identity bitmap request
     sent: bool,
+    retries: u8,
     last: u32,
     pub(super) peer_at: u32,
     delay: u16,
@@ -98,6 +100,7 @@ impl Walk {
         zero_pending: false,
         pending: None,
         sent: false,
+        retries: 0,
         last: 0,
         peer_at: 0,
         delay: 0,
@@ -135,6 +138,7 @@ impl Walk {
         self.ordinal = 0;
         self.pending = None;
         self.sent = false;
+        self.retries = 0;
     }
     fn next_slot(&mut self) {
         self.invalidate();
@@ -148,6 +152,7 @@ impl Walk {
     pub(super) fn observed(&mut self, key: Key, ms: u32) {
         if self.pending == Some(key) {
             self.pending = None;
+            self.retries = 0;
             if self.sent {
                 self.sent = false;
                 self.pause(ms, READ_SPACING_MS);
@@ -282,10 +287,20 @@ impl Cache<'_> {
         Some(candidate)
     }
 
-    pub fn warm_sent(&mut self, port: usize, ms: u32) {
+    pub fn warm_finished(&mut self, port: usize, ms: u32, outcome: Option<Outcome>) {
         if let Some(w) = self.state.walks.get_mut(port)
             && let Some(key) = w.pending
         {
+            // NoAck still means a complete request. A truncated frame (or an
+            // unavailable driver) did not ask the peer for anything.
+            if !matches!(outcome, Some(Outcome::Ack | Outcome::NoAck))
+                && w.retries < MAX_LINK_RETRIES
+            {
+                w.retries += 1;
+                w.pause(ms, BACKGROUND_REPLY_WINDOW_MS * u32::from(w.retries));
+                return;
+            }
+            w.retries = 0;
             if key.node() != 0 {
                 w.ordinal += 1;
             } else if key.subnet == 0 {
