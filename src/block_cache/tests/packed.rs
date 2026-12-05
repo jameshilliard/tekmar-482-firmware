@@ -1,0 +1,141 @@
+use super::*;
+
+fn peer(c: &mut Cache, port: u8, subnet: u8, node: u8, method: u32, data: &[u8]) -> Option<usize> {
+    let mut f = frame(method, node, data);
+    let head = (method << tn4::MESSAGE_SHIFT)
+        | (u32::from(subnet) << tn4::SUBNET_SHIFT)
+        | (u32::from(node) << tn4::NODE_SHIFT)
+        | data.len() as u32;
+    f[..4].copy_from_slice(&head.to_be_bytes());
+    c.observe(port.into(), &f, 100, false)
+}
+
+const ID: &[u8] = &[0, 0, 0x3f, 1, 2, 3, 4, 5, 6];
+const LOOPS: &[u8] = &[0x21, 0x22];
+fn topology(c: &mut Cache) {
+    for (port, subnet) in [(0, 0x21), (1, 0x22)] {
+        peer(c, port, subnet, 31, message::MASTER_PRESENT, LOOPS);
+    }
+}
+fn report(c: &mut Cache, port: u8, data: &[u8]) -> Option<usize> {
+    peer(c, port, 0x21, 4, message::BLOCK_REPORT, data)
+}
+
+#[test]
+fn confirmed_second_path_updates_the_same_slot_without_losing_unique_blocks() {
+    check(|c| {
+        topology(c);
+        let from_direct = report(c, 0, &[0x10, 1, 1, 20]).unwrap();
+        let from_other = report(c, 1, &[0x11, 1, 1, 25]).unwrap();
+        for p in [0, 1] {
+            report(c, p, ID);
+        }
+        assert_eq!(c.state.used, 3);
+        assert!(c.state.reset_notice);
+        let generation = c.state.generation;
+        assert_eq!(report(c, 1, &[0x10, 1, 1, 20]), None);
+        assert_eq!(c.state.generation, generation);
+        assert_eq!(report(c, 1, &[0x10, 1, 1, 21]), Some(from_direct));
+        assert_eq!(report(c, 0, &[0x10, 1, 1, 21]), None);
+        assert_eq!(
+            &c.notify(from_other).payload()[16..],
+            &[0, 0x21, 4, 0x11, 1, 1, 25]
+        );
+        // A new identity on the forwarded line breaks the association.
+        report(c, 1, &[0, 0, 0x3f, 8, 2, 3, 4, 5, 6]);
+        assert_eq!(c.state.used, 1);
+        let i = report(c, 1, &[0x10, 1, 1, 99]).unwrap();
+        assert_eq!(c.notify(i).payload()[16], 1);
+    });
+}
+
+#[test]
+fn topology_and_identity_are_both_required_and_loop_addresses_stay_distinct() {
+    check(|c| {
+        for p in [0, 1] {
+            report(c, p, ID);
+        }
+        assert_eq!(c.state.used, 2);
+        topology(c); // identity may arrive before topology
+        report(c, 1, &[0x18, 1, 1, 11]);
+        assert_eq!(c.state.used, 2);
+        for (p, s) in [(0, 0x21), (1, 0x22)] {
+            peer(c, p, s, 31, message::BLOCK_REPORT, ID);
+            peer(c, p, s, 31, message::BLOCK_REPORT, &[0x18, 1, 1, p]);
+        }
+        assert_eq!(c.state.used, 6);
+        // A third line claiming the same home makes the original alias ambiguous.
+        peer(c, 2, 0x21, 31, message::MASTER_PRESENT, LOOPS);
+        assert_eq!(c.state.used, 4);
+        for p in [0, 1] {
+            report(c, p, ID);
+        }
+        assert_eq!(c.state.used, 6);
+    });
+}
+
+#[test]
+fn conflicting_old_observations_are_not_published_as_current() {
+    check(|c| {
+        topology(c);
+        for p in [0, 1] {
+            report(c, p, &[0x19, 1, 1, p]);
+        }
+        report(c, 1, ID);
+        report(c, 0, ID); // direct identity arrived last
+        assert_eq!(c.state.used, 1);
+        let i = report(c, 1, &[0x19, 1, 1, 42]).unwrap();
+        assert_eq!(&c.notify(i).payload()[16..], &[0, 0x21, 4, 0x19, 1, 1, 42]);
+    });
+}
+
+#[test]
+fn hundreds_of_short_values_round_trip_without_disturbing_stable_slots() {
+    check(|c| {
+        let mut slots = [0; 500];
+        for n in 0..500u16 {
+            let [lo, hi] = (0x100 + n).to_le_bytes();
+            let count = usize::from(n % 8);
+            let mut data = [lo; 10];
+            data[..3].copy_from_slice(&[lo, hi, (1u8 << count) - 1]);
+            let i = report(c, 0, &data[..3 + count]).unwrap();
+            slots[usize::from(n)] = i;
+        }
+        assert_eq!(c.state.used, 500);
+        assert_eq!(c.state.missed, 0);
+        for (n, i) in slots.into_iter().enumerate() {
+            let reply = c.notify(i);
+            let data = &reply.payload()[19..];
+            assert_eq!(&data[..2], &(0x100 + n as u16).to_le_bytes());
+            assert_eq!(data[2], (1u8 << (n % 8)) - 1);
+            assert_eq!(&data[3..], &[n as u8; 7][..n % 8]);
+        }
+    });
+}
+
+#[test]
+fn exhausted_value_pool_retires_only_an_unstoreable_replacement_and_recovers() {
+    check(|c| {
+        let mut data = [0x55; 63];
+        data[1..3].copy_from_slice(&[1, 0xff]);
+        // Leave less than one full-sized value free.
+        for id in 0..storage::VALUE_BYTES / 60 {
+            data[0] = id as u8;
+            report(c, 0, &data).unwrap();
+        }
+        let short = [100, 1, 1, 7];
+        report(c, 0, &short).unwrap();
+        let used = c.state.used;
+        data[0] = 100;
+        assert!(report(c, 0, &data).is_none());
+        assert_eq!((c.state.used, c.state.missed), (used - 1, 1));
+        assert!(c.state.reset_notice);
+        data[0] = 0;
+        let i = report(c, 0, &[0, 1, 0]).unwrap(); // shrink in place to zero bytes
+        assert_eq!(&c.notify(i).payload()[19..], &[0, 1, 0]);
+        data[0] = 100;
+        let j = report(c, 0, &data).unwrap();
+        assert_eq!(&c.notify(j).payload()[19..], data);
+        assert_eq!(c.state.used, used);
+    });
+}

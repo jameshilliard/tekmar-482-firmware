@@ -5,7 +5,7 @@ use super::super::panel::Panel;
 use super::super::transmit::{Attempt, LineDriver};
 use super::{CCR, Capture, CaptureInput, INPUTS, IR, TC, TIMERS, next_edge_flags, read, write};
 use core::mem::MaybeUninit;
-use tekmar_tn4_firmware::block_cache::{Cache, INLINE, SLOTS, Slot, State};
+use tekmar_tn4_firmware::block_cache::{Cache, Key, Layout, Routes, SLOTS, State, Store, Values};
 use tekmar_tn4_firmware::diagnostics::errors::{ALL_SOURCES, ErrorBook, HostError, LineError};
 use tekmar_tn4_firmware::diagnostics::timing::LinkTiming;
 use tekmar_tn4_firmware::tn4::{ALL_PORTS_MASK, LAST_PORT, MAX_BYTES, PORT_COUNT};
@@ -210,8 +210,11 @@ impl BootResources {
     pub(crate) unsafe fn from_reset() -> Self {
         use crate::reset_resource;
         #[unsafe(link_section = ".low_bss")]
-        static mut BLOCKS: [Slot; SLOTS] = [Slot::EMPTY; SLOTS];
-        static mut SHORT: [[u8; INLINE]; SLOTS] = [[0; INLINE]; SLOTS];
+        static mut BLOCKS: [Key; SLOTS] = [Key::EMPTY; SLOTS];
+        static mut VALUES: Values = Values::EMPTY;
+        static mut ROUTES: Routes = Routes::EMPTY;
+        #[unsafe(link_section = ".bss.cache_state")]
+        static mut LAYOUT: Layout = Layout::EMPTY;
         #[unsafe(link_section = ".bss.cache_state")]
         static mut CACHE_STATE: State = State::EMPTY;
         #[cfg_attr(not(feature = "ram-trial"), unsafe(link_section = ".bss.inventory"))]
@@ -237,8 +240,12 @@ impl BootResources {
         unsafe {
             Self {
                 cache: Cache {
-                    slots: reset_resource(&raw mut BLOCKS),
-                    short: reset_resource(&raw mut SHORT),
+                    store: Store {
+                        keys: reset_resource(&raw mut BLOCKS),
+                        values: reset_resource(&raw mut VALUES),
+                        layout: reset_resource(&raw mut LAYOUT),
+                    },
+                    routes: reset_resource(&raw mut ROUTES),
                     state: reset_resource(&raw mut CACHE_STATE),
                 },
                 inventory: reset_resource(&raw mut INVENTORY),

@@ -1,7 +1,7 @@
 # Normal block cache
 
-The custom gateway keeps the latest identifiable tN4 BlockReport by physical
-port, subnet, normalized node, 16-bit block ID and indexed instance. It stores
+The custom gateway keeps the latest identifiable tN4 BlockReport by endpoint
+(port, full subnet and normalized node), 16-bit block ID and indexed instance. It stores
 the support mask and exact payload bytes, including unknown blocks and trailing
 extensions. A report is evidence of what a peer reported, not an acknowledgement
 that a host write was applied. The cache runs even with no UART client, no
@@ -12,6 +12,22 @@ on discovery of a thermostat with mode support. A first report, solicited or
 not, establishes a baseline. Unsupported or never-queried blocks are not
 represented as values. There is no periodic walk of the block address space.
 
+An endpoint starts out port-specific. To associate a forwarded path, the
+gateway must see the same nonzero subnet and node, matching complete product,
+J and revision fields on both paths, and compatible MasterPresent loop maps.
+Exactly one port must claim the source subnet directly; the other must advertise
+it from a different connected subnet in the same map. A header-only
+MasterPresent cannot establish a map. At most 48 endpoint groups can have
+confirmed alternate paths; other paths remain separate. Zero or ambiguous
+addresses, matching models alone, and different loop subnets do not merge.
+
+After confirmation, the first copy from either port updates the same row
+under its direct port. An identical repeat generates no delta. The tN4 trace
+and traffic counters still use the actual physical port. A merge retains
+unique blocks and drops conflicting pre-merge values with unknown ordering;
+the next report establishes their value. Address moves, identity conflicts
+and invalidated topology retire affected rows and notify subscribers to resync.
+
 ## Host access
 
 Feature bit 17, method `544BF017`, Normal only. All multi-byte fields below
@@ -19,7 +35,7 @@ are little-endian. None of these operations transmits on a tN4 line.
 
 | Service and body | Reply body |
 | --- | --- |
-| Request, empty | `00 capacity:u16 used:u16 generation:u64 missed_reports:u64 read_discoveries:u64 history_capacity:u8 reporting:u8` |
+| Request, empty | `00 capacity:u16 used:u16 generation:u64 missed_reports:u64 read_discoveries:u64 history_capacity:u8 payload_capacity:u16 payload_used:u16 alias_groups:u8 reporting:u8` |
 | Request, `01 cursor:u16` | Echo the request body, then `slot:u16 generation:u64 port:u8 subnet:u8 node:u8 block:u16 support:u8 data...`; echo only ends the walk |
 | Request, `02 age:u8` | Echo the request body, then `sequence:u64 gateway_ms:u32 port:u8 subnet:u8 node:u8 block:u16 instance:u8 changed_mask:u8 before[8] after[8]`; echo only if empty |
 | Update, one byte 0 or 1 | Echo the setting. Enable (1) or disable (0) shared UART change reporting, initially off. |
@@ -36,8 +52,10 @@ requires a new walk. Do not turn reporting off when one of several clients
 disconnects. Unchanged repeated reports produce no delta. Under UART pressure
 a resync notice replaces lost changes; the gateway never waits for a client.
 
-There are 320 entries, of which up to 12 may simultaneously hold more than
-eight data bytes. A full table preserves existing entries; it does not
+There are 512 entries sharing 1,856 payload bytes. Masks and keys do not
+consume payload bytes. An empty-mask report can occupy a slot with no payload.
+Long and short reports share the same space; there is no separate long-row
+limit. A full table or payload pool preserves unrelated entries; it does not
 silently evict other devices. An unstoreable replacement is removed rather
 than served stale. Ambiguous layouts, missing selectors and capacity misses
 increment `missed_reports`. A reported address move or detected identity or
