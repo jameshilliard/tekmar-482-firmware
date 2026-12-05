@@ -3,6 +3,7 @@ use crate::tn4::{self, NODE_MASK, PORT_COUNT, block, message};
 use crate::trpc::{BridgeError, Call, Reply, method, service};
 mod routes;
 mod storage;
+mod warm;
 use routes::Endpoint;
 pub use routes::Routes;
 pub use storage::{Layout, Store, Values};
@@ -112,6 +113,7 @@ struct Evidence {
 }
 
 pub struct State {
+    walks: [warm::Walk; PORT_COUNT],
     reads: [Read; PORT_COUNT],
     history: [Evidence; HISTORY],
     next: usize,
@@ -126,6 +128,7 @@ pub struct State {
 
 impl State {
     pub const EMPTY: Self = Self {
+        walks: [warm::Walk::EMPTY; PORT_COUNT],
         reads: [Read {
             nodes: 0,
             at: 0,
@@ -211,6 +214,10 @@ impl Cache<'_> {
         }
     }
     fn forget(&mut self, port: u8, address: Option<(u8, u8)>) {
+        // A confirmed alias can retire the currently selected identity on another line.
+        for walk in &mut self.state.walks {
+            walk.invalidate();
+        }
         let mut removed = 0;
         for k in self.store.keys.iter_mut() {
             if k.route > TOMBSTONE
@@ -233,6 +240,7 @@ impl Cache<'_> {
         self.routes.clear();
         self.state.used = 0;
         self.state.reads.fill(Read::default());
+        self.state.walks.fill(warm::Walk::EMPTY);
         self.state.clean_ports = 0;
         self.state.reset_notice = true;
         self.state.subscribed = false;
@@ -295,6 +303,12 @@ impl Cache<'_> {
             }
         }
         self.retired(removed);
+        if let Some(i) = self.entry(Key::identity(home)) {
+            self.schedule_identity(i, home);
+        }
+        if let Some(walk) = self.state.walks.get_mut(usize::from(via.port())) {
+            walk.invalidate();
+        }
         if removed == 0 {
             self.changed();
             self.state.reset_notice = true;
@@ -350,6 +364,18 @@ impl Cache<'_> {
         let node = (header >> tn4::NODE_SHIFT) as u8 & NODE_MASK;
         let method = (header >> tn4::MESSAGE_SHIFT) & tn4::MESSAGE_MASK;
         let read = self.state.reads.get_mut(port)?;
+        if !local {
+            let walk = self.state.walks.get_mut(port)?;
+            walk.peer_at = ms;
+            if subnet == 0 && node != 0 {
+                walk.seen_zero();
+            } else if node != 0
+                && method == message::BLOCK_REPORT
+                && self.routes.direct(port).is_none()
+            {
+                walk.fallback(subnet);
+            }
+        }
         match (method, data) {
             (message::BLOCK_REQUEST, [lo, hi, dest, a, b, c, d, arg @ ..]) => {
                 read.nodes = 0;
@@ -392,8 +418,19 @@ impl Cache<'_> {
                 self.forget(port as u8, Some((subnet, node)));
             }
             (message::MASTER_PRESENT, _) if !local => {
-                if self.routes.master(port, subnet, data) {
+                let first = self.routes.direct(port).is_none();
+                let old_loops = self.routes.loops(port).copied();
+                let changed = self.routes.master(port, subnet, data);
+                if changed {
                     self.forget(port as u8, None);
+                }
+                if first || changed {
+                    self.state.walks.get_mut(port)?.discover(subnet);
+                }
+                if let Some(loops) = self.routes.loops(port)
+                    && (first || changed || Some(loops) != old_loops.as_ref())
+                {
+                    self.state.walks.get_mut(port)?.survey_loops(subnet, loops);
                 }
                 while let Some(home) = self.routes.invalid_home() {
                     self.forget(home.port(), Some((home.subnet, home.node())));
@@ -442,7 +479,25 @@ impl Cache<'_> {
                 // A gap on either confirmed path makes the shared baseline suspect.
                 let canonical = self.routes.resolve(path);
                 self.state.clean_ports |= self.routes.ports(canonical);
-                return self.save(key.at(canonical), *mask, body, asked, ms, path);
+                let key = key.at(canonical);
+                let new_instances = self.newly_available(key, *mask, body);
+                let saved = self.save(key, *mask, body, asked, ms, path);
+                if let Some(i) = saved
+                    && id
+                    && node != 0
+                    && mask & 0x1f == 0x1f
+                {
+                    self.schedule_identity(i, canonical);
+                } else if saved.is_some()
+                    && new_instances
+                    && let Some(i) = self.entry(Key::identity(canonical))
+                {
+                    self.schedule_identity(i, canonical);
+                }
+                if let Some(walk) = self.state.walks.get_mut(usize::from(canonical.port())) {
+                    walk.observed(key, ms);
+                }
+                return saved;
             }
             _ => {}
         }
@@ -739,4 +794,5 @@ mod tests {
     }
 
     mod packed;
+    mod warmup;
 }

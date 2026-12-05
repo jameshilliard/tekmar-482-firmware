@@ -1,5 +1,8 @@
 //! Stable hash slots, with exact wire values packed in slot order.
 use super::{Key, SLOTS, TOMBSTONE, TRUSTED};
+const LENGTH: u8 = 0x3f;
+const NEEDS_WALK: u8 = 0x40; // identity rows only
+const _: () = assert!(super::MAX_DATA <= LENGTH as usize);
 
 pub const VALUE_BYTES: usize = 1856;
 const GROUP: usize = 16;
@@ -42,7 +45,7 @@ impl Layout {
                     .flags
                     .get(group * GROUP..i)?
                     .iter()
-                    .map(|f| usize::from(f & !TRUSTED))
+                    .map(|f| usize::from(f & LENGTH))
                     .sum::<usize>(),
         )
     }
@@ -85,7 +88,7 @@ impl Store<'_> {
             self.values
                 .bytes
                 .get(start..)?
-                .get(..usize::from(flags & !TRUSTED))?,
+                .get(..usize::from(flags & LENGTH))?,
             flags & TRUSTED != 0,
         ))
     }
@@ -93,6 +96,19 @@ impl Store<'_> {
     pub(super) fn trust(&mut self, i: usize, trusted: bool) {
         if let Some(f) = self.layout.flags.get_mut(i) {
             *f = (*f & !TRUSTED) | if trusted { TRUSTED } else { 0 };
+        }
+    }
+
+    pub(super) fn needs_walk(&self, i: usize) -> bool {
+        self.layout
+            .flags
+            .get(i)
+            .is_some_and(|f| f & NEEDS_WALK != 0)
+    }
+
+    pub(super) fn walk_flag(&mut self, i: usize, needed: bool) {
+        if let Some(f) = self.layout.flags.get_mut(i) {
+            *f = (*f & !NEEDS_WALK) | if needed { NEEDS_WALK } else { 0 };
         }
     }
 
@@ -113,7 +129,8 @@ impl Store<'_> {
     }
 
     pub(super) fn put(&mut self, i: usize, key: Key, mask: u8, data: &[u8]) -> Option<()> {
-        let old = usize::from(*self.layout.flags.get(i)? & !TRUSTED);
+        let flags = *self.layout.flags.get(i)?;
+        let old = usize::from(flags & LENGTH);
         let start = self.layout.offset(i)?;
         let used = usize::from(*self.layout.ends.last()?);
         let end = start + old;
@@ -133,7 +150,7 @@ impl Store<'_> {
             .copy_from_slice(data);
         *self.keys.get_mut(i)? = key;
         *self.values.masks.get_mut(i)? = mask;
-        *self.layout.flags.get_mut(i)? = data.len() as u8 | TRUSTED;
+        *self.layout.flags.get_mut(i)? = data.len() as u8 | TRUSTED | (flags & NEEDS_WALK);
         Some(())
     }
 
@@ -147,7 +164,7 @@ impl Store<'_> {
     pub(super) fn reclaim(&mut self) {
         let (mut src, mut dst) = (0, 0);
         for i in 0..SLOTS {
-            let count = usize::from(self.layout.flags[i] & !TRUSTED);
+            let count = usize::from(self.layout.flags[i] & LENGTH);
             if self.keys[i].route <= TOMBSTONE {
                 self.layout.flags[i] = 0;
             } else {

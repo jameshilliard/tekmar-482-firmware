@@ -13,7 +13,7 @@ mod outdoor;
 mod reads;
 pub use broadcast::Broadcast;
 pub use line::{LineProbe, NormalLine};
-pub use reads::BlockProbe;
+pub use reads::{BACKGROUND_REPLY_WINDOW_MS, BlockProbe};
 mod settings;
 mod telemetry;
 use crate::tn4::tx::{Outcome, Request};

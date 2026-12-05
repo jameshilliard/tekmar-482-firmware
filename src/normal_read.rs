@@ -18,7 +18,7 @@ const BLOCK_PREFIX: usize = RESULT_PREFIX + 1; // also includes the observed TX 
 pub const MAX_RESULT: usize = BLOCK_PREFIX + MAX_BYTES;
 const TX_PIN_UNAVAILABLE: u8 = 0xfe;
 const TX_NOT_SENT: u8 = 0xff;
-const ALL_NODES: u32 = u32::MAX >> 1;
+pub(crate) const ALL_NODES: u32 = u32::MAX >> 1;
 
 pub fn outcome_byte(result: Outcome) -> u8 {
     match result {
@@ -212,7 +212,7 @@ impl Query {
         )
     }
 
-    fn new(
+    pub(crate) fn new(
         subnet: u8,
         nodes: u32,
         block: [u8; 2],
@@ -228,13 +228,21 @@ impl Query {
         })
     }
 
-    fn frame(self, port: u8) -> Option<Request> {
+    fn payload(self) -> [u8; 11] {
         let mut data = [0; 11]; // block, subnet, node bitmap, little-endian u32 argument
         data[..2].copy_from_slice(&self.block);
         data[2] = self.subnet;
         data[3..7].copy_from_slice(&self.nodes.to_le_bytes());
         data[7] = self.selector;
-        Request::gateway(port, message::BLOCK_REQUEST, &data)
+        data
+    }
+
+    fn frame(self, port: u8) -> Option<Request> {
+        Request::gateway(port, message::BLOCK_REQUEST, &self.payload())
+    }
+
+    pub(crate) fn background_frame(self, port: u8) -> Option<Request> {
+        Request::gateway_class_zero(port, message::BLOCK_REQUEST, &self.payload())
     }
 
     fn matching_bit(self, body: &[u8]) -> Option<u32> {

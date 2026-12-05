@@ -54,6 +54,27 @@ pub struct Routes {
 }
 
 impl Routes {
+    pub(super) fn direct(&self, port: usize) -> Option<u8> {
+        self.masters.get(port)?.source
+    }
+
+    pub(super) fn loops(&self, port: usize) -> Option<&[u8; LOOP_SLOTS]> {
+        Some(&self.masters.get(port)?.loops)
+    }
+
+    pub(super) fn loop_mask(&self, path: Endpoint) -> u8 {
+        let bit = |subnet: u8| (subnet & 7).checked_sub(1).map_or(0, |n| 1u8 << n);
+        let mut mask = bit(path.subnet);
+        if let Some(m) = self.masters.get(usize::from(path.port()))
+            && m.source == Some(path.subnet)
+        {
+            for &subnet in &m.loops {
+                mask |= bit(subnet);
+            }
+        }
+        mask
+    }
+
     pub(super) fn groups(&self) -> u8 {
         self.aliases.len() as u8
     }

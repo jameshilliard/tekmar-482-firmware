@@ -96,11 +96,33 @@ def protected_bits(body):
     return wire
 
 
-def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None, baud_trial=False):
+def cache_request(bits):
+    """Recognize only a CRC-checked, low-priority, read-only warmup frame."""
+    if len(bits) < 136 or not bits.startswith("100101101"):
+        return None
+    plain = []
+    at = 0
+    while len(plain) < 1 + 15 * 8 and at < len(bits):
+        if at >= 5 and bits[at-5:at] in ("00000", "11111"):
+            at += 1
+        if at == len(bits):
+            return None
+        plain.append(bits[at])
+        at += 1
+    body = int("".join(plain[1:]), 2).to_bytes(15, "big")
+    nodes = int.from_bytes(body[7:11], "little")
+    if (body[:4] == bytes.fromhex("2d70000b") and body[5] == 0 and not any(body[12:])
+        and (nodes.bit_count() == 1 or nodes == 0x7fffffff and body[4] == body[11] == 0)
+        and bits == protected_bits(body)):
+        return body
+    return None
+
+
+def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None, baud_trial=False, warmup=False):
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     base = 0x40001000 if ram else 0
     if not ram:
-        cpu.mem_map(0, 0x10000)
+        cpu.mem_map(0, 0x18000)
     cpu.mem_map(0x40000000, 0x8000)
     cpu.mem_write(0x40000200, b"\xa5" * 0xe00)
     cpu.mem_write(base, path.read_bytes())
@@ -176,6 +198,9 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
     probe_slots = {protected_bits(body) + "00" for body in (master, init)}
     line_sends = [[] for _ in PORTS]
     wire_log = deque(maxlen=12)
+    cache_seen = set()
+    cache_expected = {0, 2, 0x0b, 0x0f, 0x23, 0x24, 0x25}
+    cache_done = None
     clock_frame = bytes.fromhex("71f00005 1b52 05190c")
     clock_ports = set()
     mode_services = []
@@ -227,6 +252,11 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
         nonlocal phase, jump_at, discovery_end, inventory_at, connect_at
         if phase == "line-cold" and all(line_sends) and len(observed_flags) == 5:
             assert all([b for b, _ in tx] == [init] for tx in line_sends)
+            if warmup:
+                phase = "offline-cache"
+                # An empty 0014 report precedes identification, on a masterless line.
+                inject(bytes.fromhex("6e7097c3 140000"), port=2)
+                return
             if client_script is not None:
                 for port, request, responses in client_script:
                     replies = []
@@ -293,6 +323,7 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
 
     def gpio_write(uc, off, size, value, data):
         nonlocal pins, phase, inventory_at, jump_at, trace_resume, miss_released
+        nonlocal cache_done
         if not has_dip and off in (0, 0x10):
             assert value & dip
         if off in (0x18, 0x1C, 0):
@@ -316,7 +347,10 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
                             ack_prefixes[p].add(protected_bits(exchange[0][0]) + "00")
                 elif off in (0x18, 0x1C) and gpio[0] & tx and value & tx:
                     drive_bits.append("1" if off == 0x18 else "0")
-                    peer_ack[p] = bool(ack_prefixes[p]) and "".join(drive_bits) in ack_prefixes[p]
+                    prefix = "".join(drive_bits)
+                    peer_ack[p] = (bool(ack_prefixes[p]) and prefix in ack_prefixes[p]) or (
+                        p in peers and not raw_mode and prefix.endswith("00") and cache_request(prefix[:-2]) is not None
+                    )
                     ack_seen[p] |= peer_ack[p]
                     compete(p, drive_bits)
                 elif off == 0 and not value & tx and gpio[0] & tx:
@@ -358,6 +392,22 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
                     wire_log.append((drive_start[p], "tx", p, wire[:48], len(wire)))
                     if phase == "client":
                         client_rx_ready[p] = max(client_rx_ready[p], clock + PEER_TURNAROUND_US)
+                    if not raw_mode and (req := cache_request(wire[:-tail])) is not None:
+                        drive_bits.clear()
+                        if warmup:
+                            block = req[4]
+                            assert p == 2 and req[6] == 9 and req[11:] == bytes(4)
+                            assert block in cache_expected - cache_seen, req.hex()
+                            cache_seen.add(block)
+                            assert req[7:11] == (b"\xff\xff\xff\x7f" if block == 0 else b"\0\0\0\x40")
+                            if block == 0:
+                                # 420, J1122: product/J are usable even if Z is absent.
+                                inject(bytes.fromhex("6e7097c8 00001f 1d8301 6204"), port=p)
+                            elif block != 0x0b:  # No reply is not a reason to poll forever.
+                                inject(bytes.fromhex("6e7097c3") + bytes([block,0,0]), port=p)
+                            if cache_seen == cache_expected:
+                                cache_done = clock + 4_000_000
+                        continue
                     if wire in line_wires:
                         assert not raw_mode, "autonomous discovery in Raw mode"
                         assert wire == protected_bits(line_wires[wire]) + "0" * tail
@@ -464,11 +514,14 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
         if off == 8:
             if t == 0 and timers[t].get(4) == 1:
                 clock += 40
+                if cache_done is not None and clock >= cache_done:
+                    uc.emu_stop()
+                    return clock
                 if phase == "timing-miss" and driven[TIMING_PORT] and not miss_injected:
                     # Resume the same attempt after skipping its first sample.
                     clock += TIMING_STALL_US
                     miss_injected = True
-                if clock > 55_000_000:
+                if clock > 75_000_000:
                     raise AssertionError(("emulated bus scenario timed out", phase, actual[-4:]))
                 if phase == "client" and clock >= client_tick:
                     # Step in virtual time while an external client exchanges exact UART bytes.
@@ -605,7 +658,7 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
 
     corrupt = bytearray(encode(6, bytes.fromhex("0005f04b54")))
     corrupt[-2] ^= 1
-    if client_script is not None or baud_trial:
+    if client_script is not None or baud_trial or warmup:
         pass  # The client supplies all UART commands after power-on discovery.
     elif normal_reads:
         extension(14, b"\x01")
@@ -1471,7 +1524,7 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
         else:
             incoming.extend(queued)
 
-    if not normal_reads and client_script is None and not baud_trial:
+    if not normal_reads and client_script is None and not baud_trial and not warmup:
         connect_host()
     acr = 0
     dlab = False
@@ -1607,10 +1660,14 @@ def run(path, ram, fast=False, *, board, normal_reads=False, client_script=None,
     # This is a runaway-code guard (including a loop that never reads a timer),
     # not a bus timing limit. The timer above and the individual wire assertions
     # bound simulated time, arbitration and ACK-slot timing independently.
-    cpu.emu_start(base, 0xFFFFFFFF, count=750_000_000)
+    cpu.emu_start(base, 0xFFFFFFFF, count=1_200_000_000)
     painted = bytes(cpu.mem_read(floor, top - floor))
     free = len(painted) - len(painted.lstrip(b"\xa5"))
     assert free >= 256, free
+    if warmup:
+        assert cache_done and cache_seen == cache_expected and not queued and not training
+        print(f"ARM Normal: autonomous cache walk without UART, skipped cached and silent blocks; untouched stack {free} bytes")
+        return
     if baud_trial:
         version = bytes.fromhex("048f0100000300")
         caps = bytes.fromhex("0401f04b54070005bffe03")
@@ -1701,5 +1758,6 @@ if __name__ == "__main__":
     else:
         if not args.fast and not args.ram:
             run(args.image, False, board=board, baud_trial=True)
+            run(args.image, False, board=board, warmup=True)
         run(args.image, args.ram, args.fast, board=board)
         run(args.image, args.ram, args.fast, board=board, normal_reads=True)

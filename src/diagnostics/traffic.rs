@@ -39,13 +39,6 @@ impl Counts {
 }
 
 #[derive(Clone, Copy)]
-struct Entry {
-    path: Path,
-    next: u16, // One-based index; zero ends the bucket chain.
-    counts: Counts,
-}
-
-#[derive(Clone, Copy)]
 struct Port {
     counts: Counts,
     invalid: u64,
@@ -55,7 +48,10 @@ struct Port {
 
 pub struct Traffic {
     ports: [Port; PORT_COUNT],
-    keys: [Entry; CAPACITY],
+    // Separate arrays avoid padding every three-byte path to align its u64 counters.
+    paths: [Path; CAPACITY],
+    next: [u16; CAPACITY], // One-based index; zero ends the bucket chain.
+    counts: [Counts; CAPACITY],
     heads: [u16; BUCKETS],
     used: u16,
 }
@@ -68,11 +64,9 @@ impl Traffic {
             rx_untracked: 0,
             tx_unattributed: 0,
         }; PORT_COUNT],
-        keys: [Entry {
-            path: [0; 3],
-            next: 0,
-            counts: Counts::ZERO,
-        }; CAPACITY],
+        paths: [[0; 3]; CAPACITY],
+        next: [0; CAPACITY],
+        counts: [Counts::ZERO; CAPACITY],
         heads: [0; BUCKETS],
         used: 0,
     };
@@ -84,11 +78,10 @@ impl Traffic {
         let mut link = *self.heads.get(Self::bucket(path))?;
         while link != 0 {
             let i = usize::from(link - 1);
-            let entry = self.keys.get(i)?;
-            if entry.path == path {
+            if self.paths.get(i)? == &path {
                 return Some(i);
             }
-            link = entry.next;
+            link = *self.next.get(i)?;
         }
         None
     }
@@ -101,14 +94,13 @@ impl Traffic {
                 return None;
             }
             let head = self.heads.get_mut(Self::bucket(path))?;
-            let entry = self.keys.get_mut(i)?;
-            entry.path = path;
-            entry.next = *head;
+            *self.paths.get_mut(i)? = path;
+            *self.next.get_mut(i)? = *head;
             self.used += 1;
             *head = self.used;
             i
         };
-        Some(&mut self.keys.get_mut(i)?.counts)
+        self.counts.get_mut(i)
     }
     pub fn received(&mut self, port: usize, body: &[u8]) {
         let Some(slot) = self.ports.get_mut(port) else {
@@ -169,15 +161,16 @@ impl Traffic {
                 if index >= self.used {
                     return call.error(BridgeError::InvalidRequest);
                 }
-                let Some(e) = self.keys.get(usize::from(index)) else {
+                let i = usize::from(index);
+                let (Some(path), Some(counts)) = (self.paths.get(i), self.counts.get(i)) else {
                     return call.error(BridgeError::InvalidRequest);
                 };
-                call.ok(&pack::<37>(&[call.body, &e.path, &e.counts.wire()]))
+                call.ok(&pack::<37>(&[call.body, path, &counts.wire()]))
             }
             &[port @ 0..=LAST_PORT, subnet, node @ 0..=NODE_MASK] => {
                 let counts = self
                     .index([port, subnet, node])
-                    .and_then(|i| self.keys.get(i).map(|e| e.counts));
+                    .and_then(|i| self.counts.get(i).copied());
                 call.ok(&pack::<36>(&[
                     call.body,
                     &[u8::from(counts.is_some())],
@@ -258,7 +251,7 @@ mod tests {
             ),
             (1, 1, 2, 1, 1, 1)
         );
-        let c = &t.keys[t.index([3, 0x42, 7]).unwrap()].counts;
+        let c = &t.counts[t.index([3, 0x42, 7]).unwrap()];
         assert_eq!((c.rx, c.ack, c.no_ack, c.failed), (1, 1, 1, 1));
         assert_eq!(t.used, 1);
     }

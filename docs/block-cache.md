@@ -7,10 +7,28 @@ extensions. A report is evidence of what a peer reported, not an acknowledgement
 that a host write was applied. The cache runs even with no UART client, no
 trace, and stock reporting disabled. It is volatile and does not operate in Raw.
 
-Normal's existing targeted acquisition also requests display preferences once
-on discovery of a thermostat with mode support. A first report, solicited or
-not, establishes a baseline. Unsupported or never-queried blocks are not
-represented as values. There is no periodic walk of the block address space.
+## Startup acquisition
+
+Normal listens first. On a live line it requests identity (block 0000) with a
+node bitmap on the master's subnet and its advertised loops. Standalone
+subnet zero and the first addressed block report on a masterless line can
+also start discovery. An identity with a recognized product/J combination
+starts a one-time pass through that model's read catalog, including indexed
+instances. Availability blocks come first; a reported zero availability
+value suppresses dependent reads. Only a peer report establishes a value,
+including a legitimate empty support mask. Unknown identities are still
+cached, but do not trigger a speculative address-space scan.
+
+Each line has an independent cursor. Already cached instances, including
+reports heard through a confirmed alternate path, are skipped. Reads use
+class-zero arbitration and yield to stock discovery, targeted reads and
+operator work before transmission. Peer traffic has first use of the line.
+A silent candidate gets one response window, not a fabricated value or an
+endless retry. Normal then listens for changes; there is no periodic sweep.
+New identities, invalidated routes and newly advertised instance bits can
+start another pass for the affected endpoint. UART clients
+need neither start a scan nor remain connected. The read plan is generated
+from the Python client's model catalog; it is not a capability declaration.
 
 An endpoint starts out port-specific. To associate a forwarded path, the
 gateway must see the same nonzero subnet and node, matching complete product,

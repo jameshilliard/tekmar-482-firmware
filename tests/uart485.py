@@ -42,7 +42,7 @@ def run(image, ram, fast):
     check(image, ram=ram, target=(485, 1))
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     for a, n in [
-        (0, 65536),
+        (0, 96 * 1024),
         (0x40000000, 32768),
         (0x7FD00000, 8192),
         (0x7FFFF000, 4096),

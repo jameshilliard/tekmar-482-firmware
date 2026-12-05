@@ -4,7 +4,7 @@ use crate::uptime::Sample;
 
 // Give the peer time to return an unanswered block on this line. A matching
 // report releases it immediately, even within the same millisecond.
-const BACKGROUND_REPLY_WINDOW_MS: u32 = 1_000;
+pub const BACKGROUND_REPLY_WINDOW_MS: u32 = 1_000;
 
 // One bit per supported read, not per wire ID. Resolve dependencies first.
 const READS: &[u8] = &[

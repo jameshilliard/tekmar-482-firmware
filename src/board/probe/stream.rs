@@ -107,6 +107,7 @@ impl CapturedFrame {
 enum NormalTx {
     Idle,
     Probe(BlockProbe),
+    CacheRead,
     HostOperation,
     #[cfg(feature = "485")]
     StockHost,
@@ -121,7 +122,7 @@ impl NormalTx {
             Self::Setting => trace::SETTING,
             Self::Broadcast(_) => trace::BROADCAST,
             Self::Discovery(_) => trace::DISCOVERY,
-            Self::Probe(_) => trace::PROBE,
+            Self::Probe(_) | Self::CacheRead => trace::PROBE,
             Self::HostOperation => operation.trace_origin(),
             #[cfg(feature = "485")]
             Self::StockHost => trace::STOCK_HOST,
@@ -475,8 +476,14 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                 let stock_pending = false;
                 let host_read = read_active && reads[p].queued();
                 let discovery = inventory.line(p).pending();
+                let cache_idle = !foreground
+                    && !read_active
+                    && !stock_pending
+                    && discovery.is_none()
+                    && !inventory.has_reads(p);
                 inventory.command_expire(p, seconds);
                 let cancel = match owner[p] {
+                    NormalTx::CacheRead => !cache_idle || !cache.warm_current(p),
                     NormalTx::Probe(probe) => {
                         foreground
                             || read_active
@@ -596,6 +603,20 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                         }
                     }
                 }
+                if cache_idle
+                    && sending[p].is_none()
+                    && !response[p].busy()
+                    && cache.warm_due(p, time.millis)
+                    && let Some(req) = cache.next_warm(p, time.millis)
+                {
+                    sending[p] =
+                        Attempt::new(&req, INPUTS[p].pin, t, Mode::Normal, errors, time.millis);
+                    if sending[p].is_some() {
+                        owner[p] = NormalTx::CacheRead;
+                    } else {
+                        cache.warm_sent(p, time.millis);
+                    }
+                }
             }
             // A queued send is still a receiver until it actually drives SOF.
             // Never acknowledge our own transmission. Raw RX ACK is opt-in.
@@ -633,6 +654,9 @@ pub(crate) async fn run(resources: BootResources) -> ! {
             if let Some(attempt) = sending[p].as_mut() {
                 if !response[p].busy() && attempt.completion().is_none() {
                     let queued = !attempt.started();
+                    if queued && matches!(owner[p], NormalTx::CacheRead) {
+                        may_start &= cache.warm_quiet(p, time.millis);
+                    }
                     poll_attempt(attempt, p, may_start, time.millis, &mut timing);
                     if queued && attempt.started() {
                         if read_mask & (1 << p) != 0 && !matches!(owner[p], NormalTx::HostOperation)
@@ -693,6 +717,7 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                     match core::mem::replace(&mut owner[p], NormalTx::Idle) {
                         NormalTx::Setting => inventory.command_sent(p, result),
                         NormalTx::Probe(probe) => inventory.probe_sent(probe, time.millis),
+                        NormalTx::CacheRead => cache.warm_sent(p, time.millis),
                         NormalTx::HostOperation => reads[p].sent(result, time.millis),
                         NormalTx::Discovery(probe) => inventory.line(p).finished(probe),
                         _ => {}
@@ -872,7 +897,9 @@ pub(crate) async fn run(resources: BootResources) -> ! {
                                     if !response[p].busy()
                                         && matches!(
                                             owner[p],
-                                            NormalTx::Probe(_) | NormalTx::Discovery(_)
+                                            NormalTx::Probe(_)
+                                                | NormalTx::Discovery(_)
+                                                | NormalTx::CacheRead
                                         )
                                         && attempt.as_ref().is_some_and(|a| !a.started())
                                     {
