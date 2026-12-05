@@ -1,24 +1,22 @@
-"""Attach the common SRAM inspector to a freshly linked application image."""
+"""Seal a flash image, optionally embedding the release's common SRAM inspector."""
 
 import argparse
 from hashlib import sha256
 from pathlib import Path
+from struct import pack
 
-from firmware_info import INSPECTOR_FOOTER, INSPECTOR_MAGIC, inspection_code
+from firmware_info import INSPECTOR_MAGIC, inspection_code
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("application", type=Path)
-    parser.add_argument("inspector", type=Path)
+    parser.add_argument("inspector", nargs="?", type=Path)
     args = parser.parse_args()
-    code = args.inspector.read_bytes()
-    image = (
-        args.application.read_bytes()
-        + code
-        + INSPECTOR_FOOTER.pack(INSPECTOR_MAGIC, len(code), sha256(code).digest())
-    )
-    inspection_code(image)
+    code = args.inspector.read_bytes() if args.inspector else b""
+    content = args.application.read_bytes() + code + pack("<8sI", INSPECTOR_MAGIC, len(code))
+    image = content + sha256(content).digest()
+    inspection_code(image, carrier=args.inspector is not None)
     args.application.write_bytes(image)
 
 

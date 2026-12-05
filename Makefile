@@ -17,7 +17,7 @@ $(addprefix image-,$(FLASH_BOARDS)): image-%: inspector
 	mkdir -p $(IMAGES)
 	cp target/$*/$(ELF) $(IMAGES)/$*
 	$(OBJCOPY) -O binary $(IMAGES)/$* $(IMAGES)/$*.bin
-	python3 tools/attach_inspector.py $(IMAGES)/$*.bin target/isp-inspect/inspect.bin
+	python3 tools/attach_inspector.py $(IMAGES)/$*.bin $(if $(filter 482-early,$*),target/isp-inspect/inspect.bin)
 	python3 tools/check_image.py --board $* $(IMAGES)/$*.bin
 	$(OBJCOPY) -I binary -O ihex $(IMAGES)/$*.bin $(IMAGES)/$*.hex
 	$(OBJCOPY) -I ihex -O binary $(IMAGES)/$*.hex $(IMAGES)/$*.roundtrip

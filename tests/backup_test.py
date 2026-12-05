@@ -10,6 +10,7 @@ import sys
 import unittest
 from collections import deque
 from contextlib import asynccontextmanager
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import call, patch
 
@@ -47,6 +48,9 @@ class BackupTest(unittest.IsolatedAsyncioTestCase):
         for base, ram in [(0, False), (0x40001000, True)]:
             with self.subTest(ram=ram):
                 image = synthetic_image(base, 485, 1)
+                # A valid image footer must not disguise the wrong link address.
+                image += struct.pack("<8sI", b"TN4IMG01", 0)
+                image += sha256(image).digest()
                 check(image, ram=ram, target=(485, 1))
                 with self.assertRaisesRegex(ValueError, "vector"):
                     check(image, ram=not ram, target=(485, 1))

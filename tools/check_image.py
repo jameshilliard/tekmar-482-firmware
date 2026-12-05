@@ -5,7 +5,10 @@ import os
 import struct
 from pathlib import Path
 
-from firmware_info import FIRMWARE_INFO, FIRMWARE_INFO_OFFSET, TARGETS_BY_NAME, FirmwareInfo
+from firmware_info import (
+    FIRMWARE_INFO, FIRMWARE_INFO_OFFSET, INSPECTOR_FOOTER, TARGETS_BY_NAME,
+    FirmwareInfo, FirmwareTarget, inspection_code,
+)
 
 IMAGE_TARGETS = {name: t.value for name, t in TARGETS_BY_NAME.items()}
 
@@ -19,6 +22,10 @@ def check(image: bytes, ram: bool = False, *, target: tuple[int, int], revision:
         revision is not None and (info.revision or "unversioned") != revision
     ):
         raise ValueError("image does not match the expected hardware target and build revision")
+    app_end = len(image)
+    if not ram:
+        code = inspection_code(image, carrier=target == FirmwareTarget.EARLY_482.value)
+        app_end -= len(code) + INSPECTOR_FOOTER.size
     vectors = struct.unpack_from("<8I", image)
     if sum(vectors) & 0xFFFFFFFF:
         raise ValueError("invalid LPC2146 vector checksum")
@@ -27,7 +34,7 @@ def check(image: bytes, ram: bool = False, *, target: tuple[int, int], revision:
     if any(v != 0xE59FF018 for i, v in enumerate(vectors) if i != 5):
         raise ValueError("unexpected ARM7 vector instruction")
     for entry in struct.unpack_from("<8I", image, 0x20):
-        if entry % 4 or not base + 0x200 <= entry < base + len(image):
+        if entry % 4 or not base + 0x200 <= entry < base + app_end:
             raise ValueError(f"vector points outside ARM code: {entry:#x}")
 
 

@@ -81,8 +81,9 @@ def run(code, command, length, *, remap=True):
 
 
 if __name__ == "__main__":
-    code, *other = [inspection_code(Path(name).read_bytes()) for name in sys.argv[1:]]
-    assert all(image == code for image in other), "inspector differs between boards"
+    images = [Path(name) for name in sys.argv[1:]]
+    inspectors = [inspection_code(p.read_bytes(), carrier=p.stem == "482-early") for p in images]
+    (code,) = filter(None, inspectors)
     for length in (63, 64, 119, 120, 129, 0x8468, SIZE, SIZE + 1):
         run(code, b"HASH", length)
     run(code, b"DUMP", SIZE)
